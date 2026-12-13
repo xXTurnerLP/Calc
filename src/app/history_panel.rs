@@ -2,8 +2,9 @@
 
 use super::App;
 use super::widgets::{ACCENT, DIM, WARN, mono, shorten};
-use crate::history::Step;
+use crate::history::{self, History, Step};
 use eframe::egui::{self, RichText, Sense, Stroke};
+use std::sync::mpsc;
 
 /// History rows have a fixed height so the list can be virtualised (R-44).
 const ROW_HEIGHT: f32 = 46.0;
@@ -21,6 +22,9 @@ enum RowAction {
 pub struct Panel {
     /// The note being edited: step id and text (R-47).
     pub note: Option<(i64, String)>,
+    /// A search running on its own thread and connection: at a million steps it takes a
+    /// noticeable fraction of a second (R-46). Replacing it drops a stale result.
+    search: Option<mpsc::Receiver<history::Result<Vec<i64>>>>,
 }
 
 pub struct PruneDialog {
@@ -36,11 +40,89 @@ enum Prune {
     KeepLast(usize),
 }
 
+fn search_id() -> egui::Id {
+    egui::Id::unique("history-search")
+}
+
+pub(super) fn search_focused(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.has_focus(search_id()))
+}
+
+/// Ctrl+F (R-46). The caller makes sure the panel is shown this frame.
+pub(super) fn focus_search(ctx: &egui::Context) {
+    ctx.memory_mut(|m| m.request_focus(search_id()));
+}
+
 impl App {
+    /// Enter keeps the filter, Esc clears it; both send typing back to the expression.
+    pub(super) fn end_search(&mut self, ctx: &egui::Context, clear: bool) {
+        ctx.memory_mut(|m| m.surrender_focus(search_id()));
+        if clear && !self.history.filter.is_empty() {
+            self.history.filter.clear();
+            self.search_history();
+        }
+    }
+
+    /// Start filtering the list by the search text. The list keeps showing the previous
+    /// matches until the new ones arrive.
+    pub(super) fn search_history(&mut self) {
+        let text = self.history.filter.clone();
+        if text.is_empty() {
+            self.panel.search = None;
+            self.history.matches = None;
+            let r = self.history.reload(&self.db);
+            self.check(r);
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        match self.db.path() {
+            Some(path) => {
+                std::thread::spawn(move || {
+                    let _ = tx.send(History::open(&path).and_then(|db| db.search(&text)));
+                });
+            }
+            // In-memory fallback: no second connection, but also no million steps.
+            None => {
+                let _ = tx.send(self.db.search(&text));
+            }
+        }
+        self.panel.search = Some(rx);
+    }
+
+    fn poll_search(&mut self) {
+        let Some(rx) = &self.panel.search else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.panel.search = None;
+                return;
+            }
+        };
+        self.panel.search = None;
+        if let Some(ids) = self.check(result) {
+            self.history.matches = Some(ids);
+            let r = self.history.reload(&self.db);
+            self.check(r);
+        }
+    }
+
     pub(super) fn history_panel(&mut self, ui: &mut egui::Ui) {
+        self.poll_search();
         ui.horizontal(|ui| {
             ui.label(RichText::new("History").strong());
-            ui.label(RichText::new(format!("{} steps", self.history.count)).color(DIM));
+            let count = match &self.history.matches {
+                _ if self.history.filter.is_empty() => format!("{} steps", self.history.total),
+                Some(ids) => format!("{} matches", ids.len()),
+                None => "searching…".to_string(),
+            };
+            ui.label(RichText::new(count).color(DIM));
+            if self.panel.search.is_some() {
+                // Also keeps frames coming until the result arrives.
+                ui.add(egui::Spinner::new().size(12.0).color(DIM));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Prune…").clicked() {
                     self.prune = Some(PruneDialog {
@@ -51,13 +133,26 @@ impl App {
                 }
             });
         });
+        let search = egui::TextEdit::singleline(&mut self.history.filter)
+            .id(search_id())
+            .hint_text("Search  (Ctrl+F)")
+            .desired_width(f32::INFINITY);
+        if ui.add(search).changed() {
+            self.search_history();
+        }
         ui.separator();
 
         let mut action = None;
         let current_id = self.current.as_ref().and_then(|c| c.id);
         let count = self.history.count;
+        let filtered = !self.history.filter.is_empty();
         if count == 0 {
-            ui.label(RichText::new("Steps you commit with Enter appear here, forever.").color(DIM));
+            let empty = if filtered {
+                "No matches. Esc clears the search."
+            } else {
+                "Steps you commit with Enter appear here, forever."
+            };
+            ui.label(RichText::new(empty).color(DIM));
         }
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
@@ -73,7 +168,8 @@ impl App {
                     let Some(Some(step)) = self.check(step) else {
                         break;
                     };
-                    let forked = step.parent.is_some() && step.parent != prev_id;
+                    // Filtered rows aren't neighbours in the tree, so every row would look forked.
+                    let forked = !filtered && step.parent.is_some() && step.parent != prev_id;
                     if let Some(a) = row(ui, &step, Some(step.id) == current_id, forked) {
                         action = Some(a);
                     }
@@ -162,7 +258,7 @@ impl App {
             ui.label(
                 RichText::new(format!(
                     "{} steps, {:.1} MB on disk. Pinned steps are never pruned.",
-                    self.history.count,
+                    self.history.total,
                     size as f64 / 1_048_576.0
                 ))
                 .color(DIM),

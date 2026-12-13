@@ -64,7 +64,8 @@ impl App {
             .desired_width(f32::INFINITY)
             .layouter(&mut layouter);
         let response = ui.add(edit);
-        if self.prune.is_none() && self.panel.note.is_none() {
+        let elsewhere = self.panel.note.is_some() || super::history_panel::search_focused(ui.ctx());
+        if self.prune.is_none() && !elsewhere {
             response.request_focus();
         }
         if std::mem::take(&mut self.move_cursor_to_end)
@@ -108,7 +109,7 @@ impl App {
             let selected = egui::TextEdit::load_state(ui.ctx(), id)
                 .and_then(|s| s.cursor.char_range())
                 .is_some_and(|r| !r.is_empty());
-            if copy && !selected {
+            if copy && !selected && !elsewhere {
                 let ctx = ui.ctx().clone();
                 self.copy(&ctx, &full, "result");
             }

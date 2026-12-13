@@ -101,7 +101,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | Ctrl+H | Show/hide history |
 | Alt+K | Show/hide keypad |
 | Ctrl+K | Command palette |
-| Ctrl+F | Search history |
+| Ctrl+F | Search history (opens the panel). In the search box, Enter returns to the input and keeps the filter, Esc clears it |
 | Ctrl+T | Always on top |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 
@@ -142,3 +142,4 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
   - *The rest are unbounded*, like `~ & | >>`: `nand nor xnor` are `~(a & b)` etc. (`nand(0, 0) = -1`), `sar` is `>>`, `bits(x, hi, lo)` extracts bits `hi..=lo` of the infinite two's complement form (`bits(-1, 7, 4) = 15`), `align_up/align_down(x, n)` need `n` to be a power of two > 0 and round toward ±infinity (`align_down(-5, 4) = -8`), and `next_pow2(x)` is the smallest power of two ≥ x (`next_pow2(0) = 1`; negative is an error).
 - **D-12 — Wrap mode (R-27) wraps only the final result.** When the result is an integer, it is cut to the word size and read back with the current signedness (`127 + 1 = -128` at 8 bits signed). Intermediate results stay unbounded, so `0xFFFFFFFF * 2 / 2` at 32 bits unsigned is `0xFFFFFFFF`, where C's `u32` gives `0x7FFFFFFF`. Non-integer results are left alone. Changing word size, signedness or wrap re-evaluates the input.
 - **D-13 — IEEE-754 inspector (R-28).** *Value as float* rounds the exact value to the nearest f64/f32 (ties to even) and says whether that was exact, rounded (including underflow to 0) or overflowed to ±inf. *Bits as float* reads the integer's low 64 bits as an f64 and its low 32 bits as an f32, whatever the word size; a fraction is dropped and negatives are two's complement, as in the bit grid. The decimal shown is the shortest text that reads back as the same float; hovering shows sign, exponent and mantissa fields plus every digit of the exact stored value. Clicking a row copies the hex bits (value mode) or the decimal (bits mode). `-0` can't be typed, but `0x8000000000000000` as bits shows it.
+- **D-14 — History search (R-46).** The search box filters the list to steps whose expression, full expression, result or note contains the text, ignoring case (ASCII only, SQLite `LIKE`; `%` and `_` are literal). The scan runs on its own thread and connection, so typing never waits on it (about a quarter second per million steps); the list keeps the old matches until the new ones arrive. While filtering, branch markers are hidden (neighbouring rows aren't neighbours in the tree). Up/Down recall (R-48) ignores the filter and walks all steps.

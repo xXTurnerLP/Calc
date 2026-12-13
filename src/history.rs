@@ -51,6 +51,23 @@ pub struct History {
 const COLUMNS: &str = "id, parent_id, expr, full_expr, result, value, angle, created_ms, pinned, \
                        word_bits, signed, wrap, note";
 
+const MATCHES: &str = "expr LIKE ?1 ESCAPE '\\' OR full_expr LIKE ?1 ESCAPE '\\' \
+                       OR result LIKE ?1 ESCAPE '\\' OR note LIKE ?1 ESCAPE '\\'";
+
+/// A LIKE pattern matching `text` anywhere, with `%` and `_` in it taken literally.
+fn like_pattern(text: &str) -> String {
+    let mut p = String::with_capacity(text.len() + 2);
+    p.push('%');
+    for c in text.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            p.push('\\');
+        }
+        p.push(c);
+    }
+    p.push('%');
+    p
+}
+
 impl History {
     pub fn open(path: &Path) -> Result<Self> {
         Self::init(Connection::open(path)?)
@@ -134,6 +151,48 @@ impl History {
         ))?;
         stmt.query_map(params![limit as i64, offset as i64], step_from_row)?
             .collect()
+    }
+
+    /// Ids of the steps whose expression, full expression, result or note contains `text`,
+    /// ignoring ASCII case (R-46). Oldest first. This scans every step (about 250 ms per
+    /// million on a slow machine), so the app runs it off the UI thread.
+    pub fn search(&self, text: &str) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("SELECT id FROM steps WHERE {MATCHES} ORDER BY id"))?;
+        stmt.query_map([like_pattern(text)], |r| r.get(0))?
+            .collect()
+    }
+
+    /// These steps, oldest first. Missing ids are skipped.
+    pub fn steps(&self, ids: &[i64]) -> Result<Vec<Step>> {
+        // Integers only, so writing them into the SQL is safe.
+        let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM steps WHERE id IN ({}) ORDER BY id",
+            list.join(",")
+        ))?;
+        stmt.query_map([], step_from_row)?.collect()
+    }
+
+    /// The database file, so another thread can open its own connection. None in memory.
+    pub fn path(&self) -> Option<std::path::PathBuf> {
+        self.conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
+    /// The step just before (`older`) or after step `id`; with no `id`, the newest step.
+    pub fn adjacent(&self, id: Option<i64>, older: bool) -> Result<Option<Step>> {
+        let sql = if older {
+            format!("SELECT {COLUMNS} FROM steps WHERE id < ?1 ORDER BY id DESC LIMIT 1")
+        } else {
+            format!("SELECT {COLUMNS} FROM steps WHERE id > ?1 ORDER BY id LIMIT 1")
+        };
+        self.conn
+            .query_row(&sql, [id.unwrap_or(i64::MAX)], step_from_row)
+            .optional()
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Step>> {
@@ -367,6 +426,43 @@ mod tests {
         assert_eq!(h.get(a).unwrap().unwrap().note, "page size \"quoted\"");
         h.set_note(a, "   ").unwrap();
         assert_eq!(h.get(a).unwrap().unwrap().note, "");
+    }
+
+    #[test]
+    fn search_matches_any_column_literally() {
+        let h = History::open_in_memory().unwrap();
+        let a = add(&h, None, "0xFF & mask");
+        let b = add(&h, None, "50% of 8");
+        let c = add(&h, None, "a_b");
+        let d = add(&h, None, "a\\b");
+        h.set_note(d, "Page Size").unwrap();
+        let ids = |f: &str| h.search(f).unwrap();
+        assert_eq!(ids("MASK"), [a], "case-insensitive");
+        assert_eq!(ids("%"), [b], "% is literal");
+        assert_eq!(ids("_"), [c], "_ is literal");
+        assert_eq!(ids("\\"), [d], "backslash is literal");
+        assert_eq!(ids("page s"), [d], "notes are searched");
+        assert_eq!(ids("1"), [a, b, c, d], "results are searched");
+        assert_eq!(ids("nothing"), []);
+        let steps = h.steps(&[d, 999, b]).unwrap();
+        let found: Vec<i64> = steps.iter().map(|s| s.id).collect();
+        assert_eq!(found, [b, d], "in id order, missing skipped");
+        assert!(h.steps(&[]).unwrap().is_empty());
+        assert_eq!(h.path(), None);
+    }
+
+    #[test]
+    fn adjacent_walks_by_id() {
+        let h = History::open_in_memory().unwrap();
+        assert_eq!(h.adjacent(None, true).unwrap(), None);
+        let a = add(&h, None, "1");
+        let b = add(&h, None, "2");
+        let newest = h.adjacent(None, true).unwrap().unwrap();
+        assert_eq!(newest.id, b);
+        assert_eq!(h.adjacent(Some(b), true).unwrap().unwrap().id, a);
+        assert_eq!(h.adjacent(Some(a), true).unwrap(), None);
+        assert_eq!(h.adjacent(Some(a), false).unwrap().unwrap().id, b);
+        assert_eq!(h.adjacent(Some(b), false).unwrap(), None);
     }
 
     #[test]
