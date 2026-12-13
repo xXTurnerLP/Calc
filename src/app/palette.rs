@@ -199,11 +199,23 @@ fn filter(entries: Vec<Entry>, query: &str) -> Vec<Entry> {
 }
 
 impl App {
-    pub(super) fn toggle_palette(&mut self) {
-        self.palette = match self.palette {
-            Some(_) => None,
-            None => Some(Palette::default()),
-        };
+    pub(super) fn toggle_palette(&mut self, ctx: &egui::Context) {
+        if self.palette.take().is_some() {
+            return;
+        }
+        // Letters typed in the same frame as Ctrl+K are meant for the palette. Left alone,
+        // the expression input, which still has focus this frame, would take them.
+        let mut palette = Palette::default();
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Text(text) => {
+                    palette.query.push_str(text);
+                    false
+                }
+                _ => true,
+            })
+        });
+        self.palette = Some(palette);
     }
 
     pub(super) fn palette_dialog(&mut self, ctx: &egui::Context) {

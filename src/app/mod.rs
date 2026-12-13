@@ -709,7 +709,7 @@ impl App {
             )
         });
         if ctrl_k {
-            self.toggle_palette();
+            self.toggle_palette(ctx);
         }
         if undo || redo {
             self.undo(ctx, redo);
