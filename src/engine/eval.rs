@@ -618,7 +618,17 @@ impl Evaluator<'_> {
             Ok(Word::new(&vals[i], bits, self.settings.signed).raw)
         };
         let count = |n: u32| Ok(Value::from(i64::from(n)));
-        let unsigned = |w: u64| Ok(Value::from(IBig::from(w & mask)));
+        // The resulting word, read with the panel's signedness (D-11): at 8 bits signed,
+        // `sar(0x80, 1)` is -64, the same bits as 0xC0.
+        let unsigned = |w: u64| {
+            let w = w & mask;
+            let negative = self.settings.signed && w >> (bits - 1) & 1 == 1;
+            Ok(if negative {
+                Value::from(IBig::from(w) - (IBig::ONE << bits as usize))
+            } else {
+                Value::from(IBig::from(w))
+            })
+        };
 
         match name {
             "rol" | "ror" => {
@@ -945,9 +955,11 @@ mod tests {
         assert!(err("1 << -1").msg.contains("negative"));
     }
 
+    /// Unsigned view, so word functions give the plain word (signed: see the test below).
     fn calc_bits(src: &str, word_bits: u32) -> String {
         let s = Settings {
             word_bits,
+            signed: false,
             ..Settings::default()
         };
         calc_with(src, &s)
@@ -986,11 +998,11 @@ mod tests {
         for &x in &samples {
             for n in [0u32, 1, 7, 31, 63, 64, 100] {
                 assert_eq!(
-                    calc(&format!("rol({x}, {n})")),
+                    calc_bits(&format!("rol({x}, {n})"), 64),
                     x.rotate_left(n).to_string()
                 );
                 assert_eq!(
-                    calc(&format!("ror({x}, {n})")),
+                    calc_bits(&format!("ror({x}, {n})"), 64),
                     x.rotate_right(n).to_string()
                 );
                 let x32 = x as u32;
@@ -1004,8 +1016,14 @@ mod tests {
                 );
             }
             assert_eq!(calc(&format!("popcnt({x})")), x.count_ones().to_string());
-            assert_eq!(calc(&format!("bswap({x})")), x.swap_bytes().to_string());
-            assert_eq!(calc(&format!("bitrev({x})")), x.reverse_bits().to_string());
+            assert_eq!(
+                calc_bits(&format!("bswap({x})"), 64),
+                x.swap_bytes().to_string()
+            );
+            assert_eq!(
+                calc_bits(&format!("bitrev({x})"), 64),
+                x.reverse_bits().to_string()
+            );
             let x16 = x as u16;
             assert_eq!(
                 calc_bits(&format!("bswap({x})"), 16),
@@ -1060,15 +1078,23 @@ mod tests {
     }
 
     #[test]
-    fn word_functions_ignore_signedness_of_result() {
-        for signed in [true, false] {
+    fn word_results_follow_signedness() {
+        for (signed, bitrev, rol, sar) in
+            [(true, "-128", "-1", "-64"), (false, "128", "255", "192")]
+        {
             let s = Settings {
                 word_bits: 8,
                 signed,
                 ..Settings::default()
             };
-            assert_eq!(calc_with("bitrev(1)", &s), "128");
-            assert_eq!(calc_with("rol(-1, 1)", &s), "255");
+            assert_eq!(calc_with("bitrev(1)", &s), bitrev);
+            assert_eq!(calc_with("rol(-1, 1)", &s), rol);
+            assert_eq!(calc_with("sar(0x80, 1)", &s), sar);
+            assert_eq!(
+                calc_with("rol(1, 1)", &s),
+                "2",
+                "positive words read the same"
+            );
         }
     }
 
@@ -1099,10 +1125,11 @@ mod tests {
             "input is cut to the word"
         );
         assert_eq!(
-            calc("sar(-5, 1)"),
+            calc_bits("sar(-5, 1)", 64),
             "18446744073709551613",
             "unsigned 64-bit word"
         );
+        assert_eq!(calc("sar(-5, 1)"), "-3", "signed view reads the same word");
         assert_eq!(calc_bits("shr(0x80, 1)", 8), "64", "zero-fill");
         assert_eq!(calc_bits("shr(-1, 4)", 16), "4095");
         assert_eq!(calc_bits("shr(0xFF, 8)", 8), "0");
@@ -1133,11 +1160,17 @@ mod tests {
             for n in [0u32, 1, 7, 31, 63] {
                 let (x32, i32_) = (x as u32, x as i32);
                 assert_eq!(
-                    calc(&format!("sar({x}, {n})")),
+                    calc_bits(&format!("sar({x}, {n})"), 64),
                     (((x as i64) >> n) as u64).to_string()
                 );
-                assert_eq!(calc(&format!("shr({x}, {n})")), (x >> n).to_string());
-                assert_eq!(calc(&format!("shl({x}, {n})")), (x << n).to_string());
+                assert_eq!(
+                    calc_bits(&format!("shr({x}, {n})"), 64),
+                    (x >> n).to_string()
+                );
+                assert_eq!(
+                    calc_bits(&format!("shl({x}, {n})"), 64),
+                    (x << n).to_string()
+                );
                 assert_eq!(
                     calc_bits(&format!("sar({x}, {n})"), 32),
                     ((i32_ >> n.min(31)) as u32).to_string()
