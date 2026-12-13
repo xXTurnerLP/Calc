@@ -1,14 +1,15 @@
 //! The history list (R-40..R-48), the prune dialog and deleting a selection (R-45).
 
 use super::App;
-use super::widgets::{ACCENT, DIM, WARN, mono, shorten};
+use super::theme::*;
+use super::widgets::{mono, shorten};
 use crate::history::{self, History, Step};
 use eframe::egui::{self, RichText, Sense, Stroke};
 use std::collections::BTreeSet;
 use std::sync::mpsc;
 
 /// History rows have a fixed height so the list can be virtualised (R-44).
-const ROW_HEIGHT: f32 = 46.0;
+const ROW_HEIGHT: f32 = 52.0;
 
 enum RowAction {
     Continue(Step),
@@ -197,7 +198,7 @@ impl App {
         self.poll_search();
         let mut export = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("History").strong());
+            ui.label(RichText::new("History").size(BODY).color(TEXT));
             let selected = self.panel.selected.len();
             if selected > 0 {
                 ui.label(RichText::new(format!("{selected} selected")).color(ACCENT));
@@ -213,11 +214,11 @@ impl App {
                     Some(ids) => format!("{} matches", ids.len()),
                     None => "searching…".to_string(),
                 };
-                ui.label(RichText::new(count).color(DIM));
+                ui.label(RichText::new(count).size(SMALL).color(TEXT_3));
             }
             if self.panel.search.is_some() {
                 // Also keeps frames coming until the result arrives.
-                ui.add(egui::Spinner::new().size(12.0).color(DIM));
+                ui.add(egui::Spinner::new().size(12.0).color(TEXT_3));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Prune…").clicked() {
@@ -236,15 +237,18 @@ impl App {
         if let Some(format) = export {
             self.export(ui.ctx(), format);
         }
+        ui.add_space(XS);
         let search = egui::TextEdit::singleline(&mut self.history.filter)
             .id(search_id())
             .hint_text("Search  (Ctrl+F)")
+            .background_color(BG_CARD)
+            .margin(egui::Margin::symmetric(S as i8, 5))
             .desired_width(f32::INFINITY);
         if ui.add(search).changed() {
             self.clear_selection();
             self.search_history();
         }
-        ui.separator();
+        ui.add_space(S);
 
         let mut action = None;
         let current_id = self.current.as_ref().and_then(|c| c.id);
@@ -256,7 +260,7 @@ impl App {
             } else {
                 "Steps you commit with Enter appear here, forever."
             };
-            ui.label(RichText::new(empty).color(DIM));
+            ui.label(RichText::new(empty).color(TEXT_3));
         }
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
@@ -429,7 +433,7 @@ impl App {
                     self.history.total,
                     size as f64 / 1_048_576.0
                 ))
-                .color(DIM),
+                .color(TEXT_3),
             );
             ui.add_space(8.0);
             match dialog.confirm {
@@ -520,28 +524,38 @@ struct RowState {
 fn row(ui: &mut egui::Ui, step: &Step, state: RowState) -> Option<RowAction> {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-    let visuals = ui.visuals();
-    if state.selected {
-        ui.painter()
-            .rect_filled(rect, 3.0, visuals.selection.bg_fill.gamma_multiply(0.6));
-    }
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
+    // Rows are alike and dense, so each gets a hairline below it (docs/DESIGN.md); the fill
+    // shows hover and selection, the accent bar the step new input continues from.
+    let painter = ui.painter();
+    let fill = if state.selected {
+        Some(ACCENT_BG)
+    } else if response.hovered() {
+        Some(BG_CARD)
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        painter.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 6.0, fill);
+    } else {
+        let y = rect.bottom() - 0.5;
+        painter.hline(rect.x_range().shrink(S), y, egui::Stroke::new(1.0, BORDER));
     }
     if state.current {
-        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
-        ui.painter().rect_filled(bar, 1.0, ACCENT);
+        let bar = egui::Rect::from_min_size(
+            rect.min + egui::vec2(0.0, 8.0),
+            egui::vec2(3.0, rect.height() - 16.0),
+        );
+        painter.rect_filled(bar, 1.5, ACCENT);
     }
 
-    let inner = rect.shrink2(egui::vec2(8.0, 4.0));
+    let inner = rect.shrink2(egui::vec2(M, 6.0));
     // The step id, so `#id` references are discoverable (R-11).
     let id = ui
         .painter()
-        .layout_no_wrap(format!("#{}", step.id), mono(11.0), DIM);
+        .layout_no_wrap(format!("#{}", step.id), mono(CAPTION), TEXT_3);
     let id_width = id.size().x;
     ui.painter()
-        .galley(inner.right_top() - egui::vec2(id_width, -2.0), id, DIM);
+        .galley(inner.right_top() - egui::vec2(id_width, -2.0), id, TEXT_3);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     child.horizontal(|ui| {
         ui.set_max_width(inner.width() - id_width - 6.0);
@@ -549,21 +563,26 @@ fn row(ui: &mut egui::Ui, step: &Step, state: RowState) -> Option<RowAction> {
             ui.label(RichText::new("★").color(ACCENT).size(12.0));
         }
         if state.forked {
-            ui.label(RichText::new("⎇").color(DIM).size(12.0))
+            ui.label(RichText::new("⎇").color(TEXT_3).size(12.0))
                 .on_hover_text(format!("Branches from step #{}", step.parent.unwrap_or(0)));
         }
-        let expr = RichText::new(&step.full_expr).font(mono(13.0)).color(DIM);
+        let expr = RichText::new(&step.full_expr)
+            .font(mono(BODY))
+            .color(TEXT_2);
         ui.add(egui::Label::new(expr).truncate().selectable(false));
     });
     // The note shares the result's line, so every row keeps the same height (R-44).
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let result = RichText::new(shorten(&step.result))
-            .font(mono(16.0))
-            .color(ui.visuals().text_color());
+            .font(mono(VALUE + 1.0))
+            .color(TEXT);
         ui.add(egui::Label::new(result).truncate().selectable(false));
         if !step.note.is_empty() {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let note = RichText::new(&step.note).italics().size(12.0).color(DIM);
+                let note = RichText::new(&step.note)
+                    .italics()
+                    .size(SMALL)
+                    .color(TEXT_3);
                 // Truncated labels show the whole note on hover.
                 ui.add(egui::Label::new(note).truncate().selectable(false));
             });

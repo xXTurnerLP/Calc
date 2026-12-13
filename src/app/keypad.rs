@@ -2,7 +2,8 @@
 //! would. It is never a mode: Enter, typing and clicking can be mixed freely.
 
 use super::App;
-use super::widgets::{ACCENT, ERROR, mono};
+use super::theme::*;
+use super::widgets::mono;
 use eframe::egui::{
     self, Color32, FontId, Sense, TextFormat, Vec2,
     text::{CCursor, CCursorRange, LayoutJob},
@@ -11,7 +12,7 @@ use std::ops::Range;
 
 /// Width the keypad needs as a side panel: one column of clusters with ~44 px keys.
 pub const SIDE_WIDTH: f32 = 200.0;
-const KEY_H: f32 = 36.0;
+const KEY_H: f32 = 34.0;
 const KEY_MIN_W: f32 = 40.0;
 const KEY_MAX_W: f32 = 64.0;
 const GAP: f32 = 4.0;
@@ -66,7 +67,9 @@ const fn func(label: &'static str, insert: &'static str, tip: &'static str) -> K
 }
 
 #[rustfmt::skip]
-const NUMBERS: [Key; 20] = [
+// Statics, not consts: the layout finds the number pad by address, and each use of a const
+// may be a separate copy (in debug builds it is, and the = key went missing).
+static NUMBERS: [Key; 20] = [
     Key { label: "CLR", act: Act::Clear, kind: Kind::Edit, tip: "" },
     Key { label: "←", act: Act::Backspace, kind: Kind::Edit, tip: "" },
     op("(", "(", ""), op(")", ")", ""),
@@ -85,7 +88,7 @@ const COMMIT: Key = Key {
 };
 
 #[rustfmt::skip]
-const BITS: [Key; 16] = [
+static BITS: [Key; 16] = [
     digit("A"), digit("B"), digit("C"), digit("D"),
     digit("E"), digit("F"), op("0x", "0x", "Hex literal prefix"), op("0b", "0b", "Binary literal prefix"),
     op("&", "&", "Bitwise AND"), op("|", "|", "Bitwise OR"), op("XOR", "^", "Bitwise XOR"), op("~", "~", "Bitwise NOT"),
@@ -94,7 +97,7 @@ const BITS: [Key; 16] = [
 ];
 
 #[rustfmt::skip]
-const FUNCS: [Key; 12] = [
+static FUNCS: [Key; 12] = [
     func("sin", "sin(", "Sine, in the angle unit shown above"),
     func("cos", "cos(", "Cosine"),
     func("tan", "tan(", "Tangent"),
@@ -220,18 +223,18 @@ impl App {
 
 fn key_button(ui: &mut egui::Ui, k: &Key, size: Vec2) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    // Quiet keys: the numbers they produce are what should stand out (docs/DESIGN.md).
     let (fill, color) = match (k.kind, k.act) {
-        (_, Act::Commit) => (ACCENT, Color32::from_gray(15)),
-        (_, Act::Clear) => (Color32::from_gray(40), ERROR),
-        (Kind::Digit, _) => (Color32::from_gray(58), Color32::from_gray(235)),
-        (Kind::Op, _) => (Color32::from_gray(44), ACCENT),
-        (Kind::Func, _) => (Color32::from_gray(36), Color32::from_gray(200)),
-        (Kind::Edit, _) => (Color32::from_gray(40), Color32::from_gray(200)),
+        (_, Act::Commit) => (ACCENT_BG, ACCENT),
+        (_, Act::Clear) => (BG_CARD, ERROR),
+        (Kind::Digit, _) => (CONTROL, TEXT),
+        (Kind::Op, _) => (BG_CARD, ACCENT),
+        (Kind::Func | Kind::Edit, _) => (BG_CARD, TEXT_2),
     };
     let fill = if response.is_pointer_button_down_on() {
-        fill.lerp_to_gamma(Color32::WHITE, 0.25)
+        fill.lerp_to_gamma(Color32::WHITE, 0.16)
     } else if response.hovered() {
-        fill.lerp_to_gamma(Color32::WHITE, 0.12)
+        fill.lerp_to_gamma(Color32::WHITE, 0.08)
     } else {
         fill
     };

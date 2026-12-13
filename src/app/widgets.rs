@@ -4,11 +4,6 @@ use crate::engine::Value;
 use dashu::integer::UBig;
 use eframe::egui::{self, Color32, FontId, RichText};
 
-pub const DIM: Color32 = Color32::from_gray(110);
-pub const ACCENT: Color32 = Color32::from_rgb(90, 160, 255);
-pub const ERROR: Color32 = Color32::from_rgb(240, 100, 100);
-pub const WARN: Color32 = Color32::from_rgb(230, 180, 80);
-
 /// Longer results are shortened on screen; copying always gives the full value.
 const MAX_SHOWN_CHARS: usize = 1000;
 

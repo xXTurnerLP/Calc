@@ -3,7 +3,8 @@
 
 use super::App;
 use super::programmer::Base;
-use super::widgets::{DIM, mono};
+use super::theme::*;
+use super::widgets::mono;
 use crate::engine::FUNCTIONS;
 use crate::history::Export;
 use eframe::egui::{self, Key, Modifiers, Sense};
@@ -252,7 +253,7 @@ impl App {
             }
             ui.add_space(4.0);
             if shown.is_empty() {
-                ui.label(egui::RichText::new("No match").color(DIM));
+                ui.label(egui::RichText::new("No match").color(TEXT_3));
             }
             egui::ScrollArea::vertical()
                 .max_height(LIST_HEIGHT)
@@ -357,12 +358,12 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
     }
     let pad = 8.0;
     let text = visuals.strong_text_color();
-    let key = painter.layout_no_wrap(e.key.to_string(), mono(12.0), DIM);
+    let key = painter.layout_no_wrap(e.key.to_string(), mono(12.0), TEXT_3);
     let key_left = rect.right() - pad - key.size().x;
     painter.galley(
         egui::pos2(key_left, rect.center().y - key.size().y / 2.0),
         key,
-        DIM,
+        TEXT_3,
     );
     let name = painter.layout_no_wrap(e.name.clone(), mono(14.0), text);
     let name_right = rect.left() + pad + name.size().x;
@@ -372,14 +373,14 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
         text,
     );
     let body = egui::TextStyle::Body.resolve(ui.style());
-    let desc = painter.layout_no_wrap(e.desc.clone(), body, DIM);
+    let desc = painter.layout_no_wrap(e.desc.clone(), body, TEXT_3);
     let clip = egui::Rect::from_x_y_ranges(name_right + 12.0..=key_left - 12.0, rect.y_range());
     painter
         .with_clip_rect(clip.intersect(painter.clip_rect()))
         .galley(
             egui::pos2(clip.left(), rect.center().y - desc.size().y / 2.0),
             desc,
-            DIM,
+            TEXT_3,
         );
     response
 }

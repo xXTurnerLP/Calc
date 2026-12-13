@@ -3,7 +3,8 @@
 
 use super::App;
 use super::keypad::insert;
-use super::widgets::{ACCENT, DIM, WARN, mono, shorten};
+use super::theme::*;
+use super::widgets::{mono, shorten};
 use eframe::egui::{
     self, Align, Layout, RichText, Sense, Stroke, TextFormat, collapsing_header::CollapsingState,
     text::LayoutJob,
@@ -19,7 +20,7 @@ enum Action {
 impl App {
     pub(super) fn vars_panel(&mut self, ui: &mut egui::Ui) {
         if self.vars.is_empty() {
-            let hint = RichText::new("No variables yet: x = 5 defines one").color(DIM);
+            let hint = RichText::new("No variables yet: x = 5 defines one").color(TEXT_3);
             ui.label(hint);
             return;
         }
@@ -38,7 +39,7 @@ impl App {
         let header = CollapsingState::load_with_default_open(ui.ctx(), id, self.vars_open)
             .show_header(ui, |ui| {
                 ui.label(RichText::new("Variables").strong());
-                ui.label(RichText::new(vars.len().to_string()).color(DIM));
+                ui.label(RichText::new(vars.len().to_string()).color(TEXT_3));
             });
         let open = header.is_open();
         header.body_unindented(|ui| {
@@ -132,7 +133,7 @@ fn row(ui: &mut egui::Ui, name: &str, value: &str) -> Option<Action> {
                 };
                 let mut job = LayoutJob::default();
                 job.append(name, 0.0, format(ACCENT));
-                job.append(" = ", 0.0, format(DIM));
+                job.append(" = ", 0.0, format(TEXT_3));
                 job.append(value, 0.0, format(ui.visuals().text_color()));
                 let text = egui::Label::new(job)
                     .truncate()

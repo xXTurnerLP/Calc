@@ -2,10 +2,9 @@
 //! shows or hides it from any app (R-66).
 
 use super::App;
-use super::widgets::mono;
 use crate::history::History;
 use eframe::egui::{
-    self, Key, Modifiers, Pos2, Rect, RichText, Vec2, ViewportCommand, WindowLevel, pos2, vec2,
+    self, Key, Modifiers, Pos2, Rect, Vec2, ViewportCommand, WindowLevel, pos2, vec2,
 };
 use global_hotkey::hotkey::{self, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -28,11 +27,6 @@ const MIN_SIZE: [f32; 2] = [360.0, 240.0];
 /// Fits the header row, the input, the result and one more line (fraction or error).
 const COMPACT_SIZE: [f32; 2] = [440.0, 170.0];
 const COMPACT_MIN_SIZE: [f32; 2] = [300.0, 110.0];
-/// Monospace (Hack) glyphs: the bundled proportional font has almost no symbols.
-/// A word, like the keypad's "123": "⊤" read as a plain T.
-const ON_TOP_ICON: &str = "TOP";
-const COMPACT_ICON: &str = "⊟";
-const ICON_SIZE: f32 = 14.0;
 /// Shown in messages; keep in step with `Hotkey::register`.
 const HOTKEY_LABEL: &str = "Win+Alt+C";
 
@@ -242,21 +236,19 @@ impl App {
     }
 
     /// Header buttons, next to the history and keypad toggles.
+    /// Drawn right to left, so "Compact" ends the toolbar.
     pub(super) fn window_buttons(&mut self, ui: &mut egui::Ui) {
-        let on_top = egui::Button::new(RichText::new(ON_TOP_ICON).font(mono(12.0)))
-            .selected(self.window.on_top);
-        if ui
-            .add(on_top)
-            .on_hover_text("Always on top (Ctrl+T)")
+        let tip = "Input and result only (Alt+C)";
+        let compact = super::theme::chip(ui, "Compact", self.window.compact);
+        if compact.on_hover_text(tip).clicked() {
+            self.set_compact(!self.window.compact);
+        }
+        let on_top = super::theme::chip(ui, "On top", self.window.on_top);
+        if on_top
+            .on_hover_text("Keep above other windows (Ctrl+T)")
             .clicked()
         {
             self.toggle_on_top();
-        }
-        let compact = egui::Button::new(RichText::new(COMPACT_ICON).font(mono(ICON_SIZE)))
-            .selected(self.window.compact);
-        let tip = "Compact: input and result only (Alt+C)";
-        if ui.add(compact).on_hover_text(tip).clicked() {
-            self.set_compact(!self.window.compact);
         }
     }
 
@@ -309,16 +301,18 @@ impl App {
 
     /// Compact mode: the input line and result, nothing else.
     pub(super) fn compact_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            let width = ui.available_width();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let bar = ui.spacing().scroll;
-                    ui.set_max_width(width - bar.bar_width - bar.bar_outer_margin - 2.0);
-                    self.input_area(ui);
-                });
-        });
+        egui::CentralPanel::default()
+            .frame(super::theme::central_frame())
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let bar = ui.spacing().scroll;
+                        ui.set_max_width(width - bar.bar_width - bar.bar_outer_margin - 2.0);
+                        self.input_area(ui);
+                    });
+            });
     }
 
     /// While compact, or until the restored normal size shows up, the window size isn't saved.
@@ -478,14 +472,5 @@ mod tests {
             Some(pos2(0.0, 0.0))
         );
         assert_eq!(move_on_screen(at(5000, 5000), &[], None), None);
-    }
-
-    #[test]
-    fn icons_have_glyphs() {
-        use egui::epaint::text::{FontDefinitions, Fonts, TextOptions};
-        let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::default());
-        for icon in [ON_TOP_ICON, COMPACT_ICON] {
-            assert!(fonts.has_glyphs(&mono(ICON_SIZE), icon), "no glyph: {icon}");
-        }
     }
 }

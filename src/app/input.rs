@@ -5,7 +5,8 @@ use std::time::Duration;
 
 /// How long a pasted line may take before the rest of a multi-line paste is dropped.
 const PASTED_LINE_WAIT: Duration = Duration::from_secs(2);
-use super::widgets::{ACCENT, DIM, ERROR, fit_number, fraction, mono, shorten};
+use super::theme::*;
+use super::widgets::{fit_number, fraction, mono, shorten};
 use crate::engine::{self, AngleUnit, Value};
 use dashu::base::EstimatedLog2;
 use eframe::egui::{
@@ -14,48 +15,69 @@ use eframe::egui::{
 };
 use std::ops::Range;
 
-const INPUT_SIZE: f32 = 20.0;
-const RESULT_SIZE: f32 = 32.0;
-/// The unit label after the result (`3072 MiB`): secondary, so smaller and dim.
-const LABEL_SIZE: f32 = 18.0;
-
 impl App {
-    pub(super) fn input_area(&mut self, ui: &mut egui::Ui) {
+    /// The row above the cards: which panels are shown on the left, how the window behaves
+    /// on the right.
+    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let history =
-                egui::Button::new(RichText::new("🕓").size(14.0)).selected(self.history_shown());
-            if ui.add(history).on_hover_text("History (Ctrl+H)").clicked() {
+            ui.spacing_mut().item_spacing.x = XS;
+            if chip(ui, "History", self.history_shown())
+                .on_hover_text("Ctrl+H")
+                .clicked()
+            {
                 self.toggle_history();
             }
-            let keypad =
-                egui::Button::new(RichText::new("123").font(mono(12.0))).selected(self.show_keypad);
-            if ui.add(keypad).on_hover_text("Keypad (Alt+K)").clicked() {
+            if chip(ui, "Keypad", self.show_keypad)
+                .on_hover_text("Alt+K")
+                .clicked()
+            {
                 self.toggle_keypad();
             }
-            self.window_buttons(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.window_buttons(ui);
+            });
+        });
+    }
+
+    /// Above the expression: what the next input works with. The angle unit on the left,
+    /// `ans` (what `* 2` continues from) on the right. Compact mode has no toolbar, so its
+    /// window chips end this row.
+    fn input_context(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = XS;
             let angle = match self.settings.angle {
                 AngleUnit::Deg => "DEG",
                 AngleUnit::Rad => "RAD",
                 AngleUnit::Grad => "GRAD",
             };
-            let button = egui::Button::new(RichText::new(angle).font(mono(13.0)));
-            if ui.add(button).on_hover_text("Angle unit (Alt+A)").clicked() {
+            let tip = "Angle unit for sin, cos, tan… Click or Alt+A to change";
+            if chip(ui, angle, false).on_hover_text(tip).clicked() {
                 self.cycle_angle();
             }
-            if let Some(c) = &self.current {
-                // The value is what `* 2` will use; where it came from is one hover away.
-                let value = brief(&c.value, 16);
-                let text = RichText::new(format!("ans = {value}"))
-                    .font(mono(12.0))
-                    .color(DIM);
-                ui.add(egui::Label::new(text).truncate()).on_hover_text(format!(
-                    "From {}\nNew input continues from this result. Click a history row to change it.",
-                    shorten(&c.full_expr)
-                ));
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.window.compact {
+                    self.window_buttons(ui);
+                    ui.add_space(S);
+                }
+                if let Some(c) = &self.current {
+                    // Where the value came from is one hover away.
+                    let value = brief(&c.value, 16);
+                    let text = RichText::new(format!("ans = {value}"))
+                        .font(mono(SMALL))
+                        .color(TEXT_3);
+                    ui.add(egui::Label::new(text).truncate())
+                        .on_hover_text(format!(
+                            "From {}\nNew input continues from this result. Click a history row \
+                         to change it.",
+                            shorten(&c.full_expr)
+                        ));
+                }
+            });
         });
-        ui.add_space(4.0);
+    }
 
+    pub(super) fn input_area(&mut self, ui: &mut egui::Ui) {
+        self.input_context(ui);
         // While evaluating, the error belongs to earlier input: don't mark the new text with it.
         let err_span = (!self.evaluating)
             .then(|| self.error.as_ref().map(|e| e.span.clone()))
@@ -117,14 +139,14 @@ impl App {
             && let Some(reading) = engine::interpretation(&self.input)
         {
             let text = RichText::new(format!("reads as  {reading}"))
-                .font(mono(12.0))
-                .color(DIM);
+                .font(mono(SMALL))
+                .color(TEXT_3);
             ui.add(egui::Label::new(text).wrap());
         }
 
         if let Some((value, text)) = &self.preview {
             let color = if self.error.is_some() || self.evaluating {
-                DIM
+                TEXT_3
             } else {
                 ui.visuals().strong_text_color()
             };
@@ -135,7 +157,7 @@ impl App {
             let shown = if int {
                 shorten(text)
             } else {
-                let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(RESULT_SIZE), '0'));
+                let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(RESULT), '0'));
                 let fit = (ui.available_width() / char_w) as usize;
                 let digits = fit.saturating_sub(7).clamp(12, self.settings.digits);
                 crate::engine::decimal(value, digits)
@@ -151,7 +173,7 @@ impl App {
                 }
             }
             if let Some(frac) = fraction(value) {
-                fit_number(ui, &format!("= {frac}"), 16.0, DIM);
+                fit_number(ui, &format!("= {frac}"), 16.0, TEXT_3);
             }
             let copy_all = show_all(ui, shortened, &full);
             // Ctrl+C with nothing selected copies the result: the most common copy by far. A
@@ -173,8 +195,8 @@ impl App {
         }
         if self.evaluating {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0).color(DIM));
-                ui.label(RichText::new("computing…").color(DIM));
+                ui.add(egui::Spinner::new().size(12.0).color(TEXT_3));
+                ui.label(RichText::new("computing…").color(TEXT_3));
                 if ui
                     .small_button("Stop")
                     .on_hover_text("Esc clears the input")
@@ -188,7 +210,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let digits = engine::group(&digits.to_string(), 3, ',');
                 let note = format!("≈ {digits} digits — this may take a while.");
-                ui.label(RichText::new(note).color(DIM));
+                ui.label(RichText::new(note).color(TEXT_3));
                 let button = ui.button("Compute anyway").on_hover_text(
                     "Ctrl+Enter computes it, Enter computes and commits it.\n\
                      Editing the input sets the limit back.",
@@ -196,7 +218,7 @@ impl App {
                 if button.clicked() {
                     self.compute_anyway(false);
                 }
-                ui.label(RichText::new("(Ctrl+Enter)").color(DIM));
+                ui.label(RichText::new("(Ctrl+Enter)").color(TEXT_3));
             });
         } else if let Some(e) = &self.error {
             ui.label(RichText::new(&e.msg).color(ERROR));
@@ -339,7 +361,7 @@ fn show_all(ui: &mut egui::Ui, shortened: bool, text: &str) -> bool {
     };
     let mut copy = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.link(RichText::new(label).color(DIM)).clicked() {
+        if ui.link(RichText::new(label).color(TEXT_3)).clicked() {
             open = !open;
             ui.data_mut(|d| d.insert_temp(id, open));
         }
@@ -360,7 +382,7 @@ fn digits_open(ui: &egui::Ui) -> bool {
 /// Every digit, in rows laid out only while visible: one galley of a million digits would
 /// take far too long every frame.
 fn digits_view(ui: &mut egui::Ui, text: &str) {
-    let font = mono(14.0);
+    let font = mono(BODY);
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
     let max_height = ui.ctx().content_rect().height() * 0.4;
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -403,12 +425,12 @@ fn result_line(
     };
     let name = assign.map(|n| format!("{n} = ")).unwrap_or_default();
     let label = unit.map(|u| format!(" {u}")).unwrap_or_default();
-    let room = ui.available_width() - width_of(ui, &format!("{name}{label}"), LABEL_SIZE);
-    let natural = width_of(ui, number, RESULT_SIZE);
+    let room = ui.available_width() - width_of(ui, &format!("{name}{label}"), INPUT);
+    let natural = width_of(ui, number, RESULT);
     let size = if natural > room {
-        (RESULT_SIZE * room / natural).max(MIN_SIZE)
+        (RESULT * room / natural).max(MIN_SIZE)
     } else {
-        RESULT_SIZE
+        RESULT
     };
     let mut job = LayoutJob::default();
     let format = |size: f32, color| TextFormat {
@@ -416,9 +438,9 @@ fn result_line(
         color,
         ..Default::default()
     };
-    job.append(&name, 0.0, format(LABEL_SIZE, DIM));
+    job.append(&name, 0.0, format(INPUT, TEXT_3));
     job.append(number, 0.0, format(size, color));
-    job.append(&label, 0.0, format(LABEL_SIZE, DIM));
+    job.append(&label, 0.0, format(INPUT, TEXT_3));
     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
         ui.add(egui::Label::new(job).wrap())
     })
@@ -428,7 +450,7 @@ fn result_line(
 /// Lay out the input with the error span (if any) underlined in red.
 fn highlight(text: &str, err: Option<&Range<usize>>, ui: &egui::Ui) -> LayoutJob {
     let normal = TextFormat {
-        font_id: mono(INPUT_SIZE),
+        font_id: mono(INPUT),
         color: ui.visuals().text_color(),
         ..Default::default()
     };

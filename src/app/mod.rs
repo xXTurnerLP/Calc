@@ -6,6 +6,7 @@ mod input;
 mod keypad;
 mod palette;
 mod programmer;
+mod theme;
 mod undo;
 mod vars_panel;
 mod widgets;
@@ -28,6 +29,9 @@ const FAST_RESULT: Duration = Duration::from_millis(15);
 const HISTORY_SIDE_MIN_WINDOW: f32 = 720.0;
 /// The centre keeps at least this width before the keypad moves from its side panel to below.
 const CENTRE_MIN_WIDTH: f32 = 360.0;
+/// Past this the centre column stops growing and centres: a 64-bit BIN row still fits on one
+/// line, and labels stay near their values.
+const CENTRE_MAX_WIDTH: f32 = 640.0;
 
 pub struct App {
     db: History,
@@ -148,11 +152,7 @@ impl HistoryView {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, db: History, db_warning: Option<String>) -> Self {
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
-        // A blinking cursor repaints twice a second forever; a solid one lets an idle window
-        // use no CPU at all (N-3).
-        cc.egui_ctx
-            .all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+        theme::apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let mut app = Self {
             db,
@@ -758,6 +758,21 @@ impl App {
     }
 }
 
+impl App {
+    /// The central column: the toolbar, then one card per group.
+    fn centre(&mut self, ui: &mut egui::Ui, keypad_side: bool) {
+        ui.spacing_mut().item_spacing.y = theme::M;
+        self.toolbar(ui);
+        theme::card(ui, |ui| self.input_area(ui));
+        theme::card(ui, |ui| self.programmer_panel(ui));
+        theme::card(ui, |ui| self.float_section(ui));
+        if self.show_keypad && !keypad_side {
+            theme::card(ui, |ui| self.keypad(ui));
+        }
+        theme::card(ui, |ui| self.vars_panel(ui));
+    }
+}
+
 impl eframe::App for App {
     /// Also runs while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -777,7 +792,7 @@ impl eframe::App for App {
 
         if let Some(warning) = &self.db_warning {
             egui::Panel::top("warning").show(ui, |ui| {
-                ui.label(egui::RichText::new(warning).color(widgets::WARN));
+                ui.label(egui::RichText::new(warning).color(theme::WARN));
             });
         }
         if self.window.compact {
@@ -791,6 +806,7 @@ impl eframe::App for App {
         // only opens (Ctrl+H) as a bottom panel.
         if self.history_fits && self.show_history {
             egui::Panel::left("history")
+                .frame(theme::side_frame())
                 .resizable(true)
                 .default_size(320.0)
                 .min_size(200.0)
@@ -800,50 +816,46 @@ impl eframe::App for App {
         if self.show_keypad && keypad_side {
             // Fixed width: extra room goes to the centre, where the bit grid can use it.
             egui::Panel::right("keypad")
+                .frame(theme::side_frame())
                 .exact_size(keypad::SIDE_WIDTH)
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add_space(4.0);
-                            self.keypad(ui);
-                        });
+                        .show(ui, |ui| self.keypad(ui));
                 });
         }
         if !self.history_fits && self.narrow_history {
             let height = ctx.content_rect().height();
             egui::Panel::bottom("history-narrow")
+                .frame(theme::side_frame())
                 .resizable(true)
                 .default_size(height * 0.45)
                 .min_size(100.0)
                 .show(ui, |ui| self.history_panel(ui));
         }
-        egui::CentralPanel::default().show(ui, |ui| {
-            let width = ui.available_width();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // Keep the content clear of the (floating) scroll bar, so right-aligned
-                    // results don't sit under it, and never wider than the window.
-                    let bar = ui.spacing().scroll;
-                    ui.set_max_width(width - bar.bar_width - bar.bar_outer_margin - 2.0);
-                    self.input_area(ui);
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    self.programmer_panel(ui);
-                    if self.show_keypad && !keypad_side {
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-                        self.keypad(ui);
-                    }
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    self.vars_panel(ui);
-                });
-        });
+        egui::CentralPanel::default()
+            .frame(theme::central_frame())
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Keep the content clear of the (floating) scroll bar, so right-aligned
+                        // results don't sit under it. On a wide window the column stays a
+                        // readable width and centres, instead of stretching labels and values
+                        // to opposite edges.
+                        let bar = ui.spacing().scroll;
+                        let room = width - bar.bar_width - bar.bar_outer_margin - 2.0;
+                        let column = room.min(CENTRE_MAX_WIDTH);
+                        ui.horizontal_top(|ui| {
+                            ui.add_space(((room - column) / 2.0).floor());
+                            ui.vertical(|ui| {
+                                ui.set_width(column);
+                                self.centre(ui, keypad_side);
+                            });
+                        });
+                    });
+            });
         self.prune_dialog(&ctx);
         self.delete_dialog(&ctx);
         self.palette_dialog(&ctx);

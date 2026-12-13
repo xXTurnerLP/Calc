@@ -1,7 +1,8 @@
 //! The programmer panel: every base at once, word size and signedness, and a clickable,
 //! draggable bit grid (R-20..R-25).
 
-use super::widgets::{ACCENT, DIM, ERROR, WARN, mono};
+use super::theme::*;
+use super::widgets::mono;
 use super::{App, undo};
 use crate::engine::{Fit, Float, Value, Width, Word, group, unix_time};
 use eframe::egui::{
@@ -113,12 +114,10 @@ impl App {
 
         ui.horizontal_wrapped(|ui| {
             for bits in WORD_SIZES {
-                let label = RichText::new(bits.to_string()).font(mono(13.0));
                 let key = WORD_SIZES.iter().position(|&b| b == bits).unwrap() + 1;
-                let button = egui::Button::new(label).selected(self.settings.word_bits == bits);
-                if ui
-                    .add(button)
-                    .on_hover_text(format!("{bits}-bit (Alt+{key})"))
+                let selected = self.settings.word_bits == bits;
+                if chip(ui, &bits.to_string(), selected)
+                    .on_hover_text(format!("{bits}-bit word (Alt+{key})"))
                     .clicked()
                 {
                     self.set_word_bits(bits);
@@ -130,18 +129,13 @@ impl App {
             } else {
                 "unsigned"
             };
-            let button = egui::Button::new(RichText::new(sign).font(mono(13.0)));
-            if ui
-                .add(button)
+            if chip(ui, sign, false)
                 .on_hover_text("Signed / unsigned (Alt+S)")
                 .clicked()
             {
                 self.toggle_signed();
             }
-            let button = egui::Button::new(RichText::new("wrap").font(mono(13.0)))
-                .selected(self.settings.wrap);
-            if ui
-                .add(button)
+            if chip(ui, "wrap", self.settings.wrap)
                 .on_hover_text(
                     "Wrap integer results to the word size and signedness, like C's u32/i32",
                 )
@@ -184,12 +178,10 @@ impl App {
             response.context_menu(|ui| self.row_menu(ui, base));
         }
         self.hints(ui);
-        ui.add_space(6.0);
+        ui.add_space(S);
         if let Some(raw) = self.bit_grid(ui, &w) {
             self.set_bits(raw);
         }
-        ui.add_space(6.0);
-        self.float_section(ui);
     }
 
     /// One dim line each, only when they apply (R-14): the value as a unix timestamp, and a
@@ -202,7 +194,7 @@ impl App {
         };
         if let Some(([r, g, b], alpha)) = colour_literal(source) {
             ui.horizontal(|ui| {
-                ui.add_space(40.0);
+                ui.add_space(LABEL_W + S);
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
                 let a = alpha.unwrap_or(255);
                 ui.painter().rect_filled(
@@ -213,24 +205,24 @@ impl App {
                 ui.painter().rect_stroke(
                     rect,
                     2.0,
-                    Stroke::new(1.0, DIM),
+                    Stroke::new(1.0, TEXT_3),
                     egui::StrokeKind::Outside,
                 );
                 let alpha = alpha.map(|a| format!("  A {a}")).unwrap_or_default();
                 ui.label(
                     RichText::new(format!("R {r}  G {g}  B {b}{alpha}"))
-                        .font(mono(12.0))
-                        .color(DIM),
+                        .font(mono(SMALL))
+                        .color(TEXT_3),
                 );
             });
         }
         if let Some(time) = self.panel_value().and_then(unix_time) {
             ui.horizontal(|ui| {
-                ui.add_space(40.0);
+                ui.add_space(LABEL_W + S);
                 ui.label(
                     RichText::new(format!("≈ {time}"))
-                        .font(mono(12.0))
-                        .color(DIM),
+                        .font(mono(SMALL))
+                        .color(TEXT_3),
                 )
                 .on_hover_text("The value read as a unix timestamp");
             });
@@ -238,12 +230,9 @@ impl App {
     }
 
     /// The value as f64/f32, or the integer's bits read as one (R-28).
-    fn float_section(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn float_section(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.add_sized(
-                [36.0, 18.0],
-                egui::Label::new(RichText::new("FLOAT").font(mono(12.0)).color(DIM)),
-            );
+            ui.add_sized([LABEL_W, 20.0], egui::Label::new(row_label("FLOAT")));
             for (bits, label, hover) in [
                 (false, "value", "The value stored as a float"),
                 (
@@ -252,9 +241,10 @@ impl App {
                     "The value's bits read as a float (0x3F800000 → 1 as f32)",
                 ),
             ] {
-                let button = egui::Button::new(RichText::new(label).font(mono(12.0)))
-                    .selected(self.float_bits == bits);
-                if ui.add(button).on_hover_text(hover).clicked() {
+                if chip(ui, label, self.float_bits == bits)
+                    .on_hover_text(hover)
+                    .clicked()
+                {
                     self.float_bits = bits;
                 }
             }
@@ -302,13 +292,13 @@ impl App {
         }
         ui.separator();
         let mut g = self.grouping;
-        ui.label(RichText::new("HEX / BIN groups").color(DIM));
+        ui.label(RichText::new("HEX / BIN groups").color(TEXT_3));
         for &(groups, _, label) in &RADIX_GROUPS {
             ui.radio_value(&mut g.radix, groups, label);
         }
-        ui.label(RichText::new("DEC separator").color(DIM));
+        ui.label(RichText::new("DEC separator").color(TEXT_3));
         for &(sep, _, label) in &DEC_SEPS {
-            ui.radio_value(&mut g.dec, sep, RichText::new(label).font(mono(13.0)));
+            ui.radio_value(&mut g.dec, sep, RichText::new(label).font(mono(BODY)));
         }
         if g != self.grouping {
             self.set_grouping(g);
@@ -329,22 +319,22 @@ impl App {
         let response = ui
             .horizontal_wrapped(|ui| {
                 ui.add_sized(
-                    [36.0, 18.0],
+                    [LABEL_W, 20.0],
                     egui::Label::new(
                         RichText::new(base.name().to_uppercase())
-                            .font(mono(12.0))
+                            .font(mono(SMALL))
                             .color(ACCENT),
                     ),
                 );
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut edit.text)
                         .id(row_edit_id())
-                        .font(mono(15.0))
+                        .font(mono(VALUE))
                         .text_color(color)
                         .desired_width(ui.available_width().min(560.0)),
                 );
                 if let Some(error) = &edit.error {
-                    ui.label(RichText::new(error).font(mono(12.0)).color(ERROR));
+                    ui.label(RichText::new(error).font(mono(SMALL)).color(ERROR));
                 }
                 response
             })
@@ -389,22 +379,15 @@ impl App {
             _ => None,
         };
 
-        let response = copy_row(ui, |ui| {
-            ui.add_sized(
-                [36.0, 18.0],
-                egui::Label::new(
-                    RichText::new(base.name().to_uppercase())
-                        .font(mono(12.0))
-                        .color(DIM),
-                ),
-            );
+        let label = row_label(&base.name().to_uppercase());
+        let response = copy_row(ui, label, |ui| {
             ui.add(
-                egui::Label::new(RichText::new(&text).font(mono(15.0)))
+                egui::Label::new(RichText::new(&text).font(mono(VALUE)).color(TEXT))
                     .wrap()
                     .selectable(false),
             );
             if let Some(other) = other {
-                ui.label(RichText::new(other).font(mono(12.0)).color(DIM));
+                ui.label(RichText::new(other).font(mono(SMALL)).color(TEXT_3));
             }
         });
         let shortcut = base.name().chars().next().unwrap().to_ascii_uppercase();
@@ -479,12 +462,12 @@ impl App {
                     ui.visuals().extreme_bg_color
                 };
                 painter.rect_filled(bit_rect, 2.0, fill);
-                let color = if on { ACCENT } else { DIM };
+                let color = if on { ACCENT } else { TEXT_3 };
                 painter.text(
                     bit_rect.center(),
                     egui::Align2::CENTER_CENTER,
                     if on { "1" } else { "0" },
-                    mono(13.0),
+                    mono(BODY),
                     color,
                 );
                 if i.is_multiple_of(4) {
@@ -493,7 +476,7 @@ impl App {
                         egui::Align2::RIGHT_TOP,
                         i.to_string(),
                         mono(9.0),
-                        DIM,
+                        TEXT_3,
                     );
                 }
 
@@ -525,25 +508,25 @@ fn float_row(ui: &mut egui::Ui, f: &Float, copy: &str) -> bool {
     if f.category == std::num::FpCategory::Subnormal {
         tags.push("subnormal");
     }
-    let response = copy_row(ui, |ui| {
-        ui.add_sized(
-            [36.0, 18.0],
-            egui::Label::new(RichText::new(name(f.width)).font(mono(12.0)).color(DIM)),
+    let response = copy_row(ui, row_label(name(f.width)), |ui| {
+        ui.label(
+            RichText::new(group(&f.hex(), 4, ' '))
+                .font(mono(VALUE))
+                .color(TEXT),
         );
-        ui.label(RichText::new(group(&f.hex(), 4, ' ')).font(mono(15.0)));
         ui.add_space(8.0);
-        let color = if f.fit == Fit::Overflow {
-            WARN
-        } else {
-            ui.visuals().text_color()
-        };
+        let color = if f.fit == Fit::Overflow { WARN } else { TEXT_2 };
         ui.add(
-            egui::Label::new(RichText::new(&f.short).font(mono(15.0)).color(color))
+            egui::Label::new(RichText::new(&f.short).font(mono(VALUE)).color(color))
                 .truncate()
                 .selectable(false),
         );
         if !tags.is_empty() {
-            ui.label(RichText::new(tags.join(" ")).font(mono(12.0)).color(DIM));
+            ui.label(
+                RichText::new(tags.join(" "))
+                    .font(mono(SMALL))
+                    .color(TEXT_3),
+            );
         }
     });
     let exponent = match f.unbiased_exponent() {
@@ -568,21 +551,37 @@ fn name(width: Width) -> &'static str {
 }
 
 /// A clickable row that outlines itself on hover, like the base rows.
-fn copy_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    // Wrapped, so a 64-bit BIN row breaks between nibble groups in a narrow window.
+/// A "HEX  FFFF 0000" row: the label in a fixed column, the contents wrapping in their own
+/// column beside it (a hanging indent), so a 64-bit BIN row that breaks between nibble groups
+/// still lines up under its first digits.
+fn copy_row(
+    ui: &mut egui::Ui,
+    label: RichText,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
     let response = ui
-        .horizontal_wrapped(contents)
+        .horizontal_top(|ui| {
+            ui.add_sized([LABEL_W, 20.0], egui::Label::new(label).selectable(false));
+            ui.vertical(|ui| ui.horizontal_wrapped(contents));
+        })
         .response
         .interact(Sense::click());
     if response.hovered() {
         ui.painter().rect_stroke(
-            response.rect.expand(1.0),
-            3.0,
-            Stroke::new(1.0, ui.visuals().widgets.hovered.bg_stroke.color),
+            response.rect.expand2(egui::vec2(XS, 2.0)),
+            4.0,
+            Stroke::new(1.0, CONTROL_HOVER),
             egui::StrokeKind::Outside,
         );
     }
     response
+}
+
+/// The label column of the base and float rows.
+const LABEL_W: f32 = 36.0;
+
+fn row_label(text: &str) -> RichText {
+    RichText::new(text).font(mono(SMALL)).color(TEXT_3)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

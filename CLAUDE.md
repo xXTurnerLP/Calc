@@ -47,7 +47,8 @@ src/
     vars_panel.rs     variables list: click to type a name, copy, delete
     palette.rs   Ctrl+K command palette: Command enum, fuzzy filter, run
     undo.rs      undo/redo stack for the input, coalescing typing into steps
-    widgets.rs   palette + small shared drawing helpers
+    theme.rs     design tokens (colours, type scale, spacing) and the egui style; see docs/DESIGN.md
+    widgets.rs   small shared drawing helpers
     window.rs    always on top, compact mode, global show/hide hotkey
 ```
 
