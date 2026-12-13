@@ -78,8 +78,8 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 |----|-----|-------------|
 | R-60 | P0 | **Dark theme**, modern and dense but not cramped, with a monospace font for numbers and expressions. Light theme is P2. |
 | R-61 | P0 | **Restore state** on start: window size and position, panel layout, toggles, and the unfinished input line. |
-| R-62 | P0 | **Responsive layout:** wide = input/result + programmer panel + keypad + history side by side; narrow = panels collapse into a stack or drawer. |
-| R-63 | P0 | **Keypad.** Mouse-usable buttons cover digits, operators, scientific functions, and bit operations, each with a shortcut tooltip. |
+| R-62 | P0 | **Responsive layout:** wide = input/result + programmer panel + keypad + history side by side; narrow = panels collapse into a stack or drawer. Rules: history is a left side panel when the window is ≥ 720 px wide (shown per the saved Ctrl+H choice); narrower, it hides, and Ctrl+H opens it as a bottom panel for that session only. The keypad is a fixed right side panel when the centre keeps ≥ 360 px next to it, otherwise it goes below the programmer panel. Everything stays usable at the 360×240 minimum (vertical scroll). |
+| R-63 | P0 | **Keypad.** Mouse-usable buttons cover digits, operators, scientific functions, and bit operations, each with a shortcut tooltip. Buttons edit the input line at its cursor (never a mode); function keys insert `name(` and wrap a selection; = commits like Enter. Shown/hidden with Alt+K. |
 | R-64 | P1 | **Command palette** (Ctrl+K) with fuzzy search over every function, setting, and action. |
 | R-65 | P1 | **Always-on-top toggle** and **compact mode** (input + result only). |
 | R-66 | P1 | **Global hotkey** to show or hide the window from anywhere. App stays in the tray. Esc on empty input hides the window. Linux: works on X11; under Wayland, global hotkeys need the desktop's own shortcut settings, so we document that. |
@@ -98,6 +98,8 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | Alt+1 / 2 / 3 / 4 | Word size 8 / 16 / 32 / 64 |
 | Alt+S | Toggle signed/unsigned |
 | Alt+A | Cycle angle unit |
+| Ctrl+H | Show/hide history |
+| Alt+K | Show/hide keypad |
 | Ctrl+K | Command palette |
 | Ctrl+F | Search history |
 | Ctrl+T | Always on top |
