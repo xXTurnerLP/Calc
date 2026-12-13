@@ -98,7 +98,8 @@ impl App {
                 let digits = fit.saturating_sub(7).clamp(12, self.settings.digits);
                 crate::engine::decimal(value, digits)
             };
-            let response = result_line(ui, &shown, self.unit, color);
+            let assign = self.assign.as_deref();
+            let response = result_line(ui, assign, &shown, self.unit, color);
             if shown != full {
                 response.on_hover_text(shorten(&full));
             }
@@ -213,10 +214,12 @@ impl App {
     }
 }
 
-/// The live result, right-aligned, with the unit label (if any) after it. Like `fit_number`, the
-/// number shrinks to fit the width down to a readable size, then wraps; the label keeps its size.
+/// The live result, right-aligned: `x = ` before it when the input assigns a variable, so it's
+/// clear what Enter will store, and the unit label after it. Like `fit_number`, the number
+/// shrinks to fit the width down to a readable size, then wraps; the labels keep their size.
 fn result_line(
     ui: &mut egui::Ui,
+    assign: Option<&str>,
     number: &str,
     unit: Option<&str>,
     color: egui::Color32,
@@ -227,8 +230,9 @@ fn result_line(
             .size()
             .x
     };
+    let name = assign.map(|n| format!("{n} = ")).unwrap_or_default();
     let label = unit.map(|u| format!(" {u}")).unwrap_or_default();
-    let room = ui.available_width() - width_of(ui, &label, LABEL_SIZE);
+    let room = ui.available_width() - width_of(ui, &format!("{name}{label}"), LABEL_SIZE);
     let natural = width_of(ui, number, RESULT_SIZE);
     let size = if natural > room {
         (RESULT_SIZE * room / natural).max(MIN_SIZE)
@@ -241,6 +245,7 @@ fn result_line(
         color,
         ..Default::default()
     };
+    job.append(&name, 0.0, format(LABEL_SIZE, DIM));
     job.append(number, 0.0, format(size, color));
     job.append(&label, 0.0, format(LABEL_SIZE, DIM));
     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
