@@ -2,6 +2,7 @@
 
 mod history_panel;
 mod input;
+mod programmer;
 mod widgets;
 
 use crate::engine::{self, AngleUnit, Settings, Value};
@@ -28,6 +29,11 @@ pub struct App {
     /// Row being shown while walking history with Up/Down (R-48).
     recall: Option<usize>,
     show_history: bool,
+    /// Programmer panel word size (8/16/32/64) and signedness. Views only: math is unbounded.
+    word_bits: u32,
+    signed: bool,
+    /// While dragging across the bit grid: the state being painted onto each bit.
+    bit_drag: Option<bool>,
     prune: Option<history_panel::PruneDialog>,
     /// A short confirmation like "Copied hex", shown until the given time.
     toast: Option<(String, f64)>,
@@ -91,6 +97,9 @@ impl App {
             history: HistoryView::default(),
             recall: None,
             show_history: true,
+            word_bits: 64,
+            signed: true,
+            bit_drag: None,
             prune: None,
             toast: None,
             saved_window_size: None,
@@ -114,6 +123,16 @@ impl App {
         let shown = self.db.state("show_history");
         if let Some(shown) = self.check(shown).flatten() {
             self.show_history = shown != "0";
+        }
+        let bits = self.db.state("word_bits");
+        if let Some(bits) = self.check(bits).flatten().and_then(|b| b.parse().ok())
+            && programmer::WORD_SIZES.contains(&bits)
+        {
+            self.word_bits = bits;
+        }
+        let signed = self.db.state("signed");
+        if let Some(signed) = self.check(signed).flatten() {
+            self.signed = signed != "0";
         }
         let saved = self.saved_current();
         self.current = saved.or_else(|| {
@@ -322,15 +341,60 @@ impl App {
 
     /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        use programmer::Base;
         let dialog_open = self.prune.is_some();
         let browsing = self.input.is_empty() || self.recall.is_some();
-        let (enter, escape, alt_a, ctrl_h, up, down) = ctx.input_mut(|i| {
+        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let mut copy_base = None;
+        let mut word_bits = None;
+        let (enter, escape, alt_a, alt_s, ctrl_h, up, down) = ctx.input_mut(|i| {
+            for (key, base) in [
+                (Key::H, Base::Hex),
+                (Key::D, Base::Dec),
+                (Key::O, Base::Oct),
+                (Key::B, Base::Bin),
+            ] {
+                if i.consume_key(ctrl_shift, key) {
+                    copy_base = Some(base);
+                }
+            }
+            // Alt shortcuts, with the character each one would also type on Windows.
+            let alt = |i: &mut egui::InputState, key: Key, ch: &str| {
+                let hit = i.consume_key(Modifiers::ALT, key);
+                if hit {
+                    i.events.retain(
+                        |e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case(ch)),
+                    );
+                }
+                hit
+            };
+            for ((key, ch), bits) in [
+                (Key::Num1, "1"),
+                (Key::Num2, "2"),
+                (Key::Num3, "3"),
+                (Key::Num4, "4"),
+            ]
+            .into_iter()
+            .zip(programmer::WORD_SIZES)
+            {
+                if alt(i, key, ch) {
+                    word_bits = Some(bits);
+                }
+            }
+            let alt_a = alt(i, Key::A, "a");
+            let alt_s = alt(i, Key::S, "s");
+            // If Alt is still held, any text is a stray from an Alt shortcut. AltGr arrives as
+            // Ctrl+Alt and must keep typing (it's how many layouts type @ { } [ ]).
+            if i.modifiers.alt && !i.modifiers.ctrl {
+                i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+            }
             (
                 // Consumed so the text field never sees Enter: it would drop focus, and a key
                 // typed in the same frame (fast typing right after Enter) would be lost.
                 !dialog_open && i.consume_key(Modifiers::NONE, Key::Enter),
                 !dialog_open && i.consume_key(Modifiers::NONE, Key::Escape),
-                i.consume_key(Modifiers::ALT, Key::A),
+                alt_a,
+                alt_s,
                 i.consume_key(Modifiers::COMMAND, Key::H),
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowDown),
@@ -345,6 +409,15 @@ impl App {
         }
         if alt_a {
             self.cycle_angle();
+        }
+        if alt_s {
+            self.toggle_signed();
+        }
+        if let Some(bits) = word_bits {
+            self.set_word_bits(bits);
+        }
+        if let Some(base) = copy_base {
+            self.copy_base(ctx, base);
         }
         if ctrl_h {
             self.toggle_history();
@@ -373,7 +446,17 @@ impl eframe::App for App {
                 .min_size(200.0)
                 .show(ui, |ui| self.history_panel(ui));
         }
-        egui::CentralPanel::default().show(ui, |ui| self.input_area(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.input_area(ui);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    self.programmer_panel(ui);
+                });
+        });
         self.prune_dialog(&ctx);
         self.draw_toast(&ctx);
     }

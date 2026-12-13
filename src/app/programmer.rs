@@ -1,0 +1,312 @@
+//! The programmer panel: every base at once, word size and signedness, and a clickable,
+//! draggable bit grid (R-20..R-24).
+
+use super::App;
+use super::widgets::{ACCENT, DIM, WARN, mono};
+use crate::engine::{Value, Word, group};
+use eframe::egui::{self, RichText, Sense, Stroke};
+
+pub const WORD_SIZES: [u32; 4] = [8, 16, 32, 64];
+const BIT_W: f32 = 15.0;
+const BIT_H: f32 = 22.0;
+const NIBBLE_GAP: f32 = 5.0;
+const BYTE_GAP: f32 = 9.0;
+
+impl App {
+    /// The value the panel describes: what's being typed, or else the current `ans`.
+    fn panel_value(&self) -> Option<&Value> {
+        if self.input.trim().is_empty() {
+            self.current.as_ref().map(|c| &c.value)
+        } else {
+            self.preview.as_ref().map(|(v, _)| v)
+        }
+    }
+
+    fn word(&self) -> Word {
+        match self.panel_value() {
+            Some(v) => Word::new(v, self.word_bits, self.signed),
+            None => Word::new(&Value::from(0), self.word_bits, self.signed),
+        }
+    }
+
+    pub(super) fn set_word_bits(&mut self, bits: u32) {
+        self.word_bits = bits;
+        self.save_state("word_bits", &bits.to_string());
+    }
+
+    pub(super) fn toggle_signed(&mut self) {
+        self.signed = !self.signed;
+        self.save_state("signed", if self.signed { "1" } else { "0" });
+    }
+
+    /// Literal text for a base, the way it's copied: it always parses back as the same number.
+    fn literal(&self, w: &Word, base: Base) -> String {
+        match base {
+            Base::Hex => format!("0x{:X}", w.unsigned()),
+            Base::Dec if self.signed => w.signed().to_string(),
+            Base::Dec => w.unsigned().to_string(),
+            Base::Oct => format!("0o{:o}", w.unsigned()),
+            Base::Bin => format!("0b{:b}", w.unsigned()),
+        }
+    }
+
+    pub(super) fn copy_base(&mut self, ctx: &egui::Context, base: Base) {
+        let w = self.word();
+        let text = self.literal(&w, base);
+        self.copy(ctx, &text, base.name());
+    }
+
+    /// Replace the input with the given bits, so the user can keep editing or press Enter.
+    fn set_bits(&mut self, raw: u64) {
+        let w = Word { raw, ..self.word() };
+        let text = if self.signed && w.signed() < 0 {
+            format!("-0x{:X}", w.signed().unsigned_abs())
+        } else {
+            format!("0x{:X}", w.unsigned())
+        };
+        self.recall = None;
+        self.set_input(text);
+        self.move_cursor_to_end = true;
+    }
+
+    pub(super) fn programmer_panel(&mut self, ui: &mut egui::Ui) {
+        let w = self.word();
+
+        ui.horizontal(|ui| {
+            for bits in WORD_SIZES {
+                let label = RichText::new(bits.to_string()).font(mono(13.0));
+                let key = WORD_SIZES.iter().position(|&b| b == bits).unwrap() + 1;
+                let button = egui::Button::new(label).selected(self.word_bits == bits);
+                if ui
+                    .add(button)
+                    .on_hover_text(format!("{bits}-bit (Alt+{key})"))
+                    .clicked()
+                {
+                    self.set_word_bits(bits);
+                }
+            }
+            ui.add_space(6.0);
+            let sign = if self.signed { "signed" } else { "unsigned" };
+            let button = egui::Button::new(RichText::new(sign).font(mono(13.0)));
+            if ui
+                .add(button)
+                .on_hover_text("Signed / unsigned (Alt+S)")
+                .clicked()
+            {
+                self.toggle_signed();
+            }
+            let mut notes = Vec::new();
+            if w.fraction_dropped {
+                notes.push("fraction dropped".to_string());
+            }
+            if w.wrapped {
+                let kind = if self.signed { "signed" } else { "unsigned" };
+                notes.push(format!("doesn't fit {}-bit {kind}: low bits shown", w.bits));
+            }
+            if !notes.is_empty() {
+                ui.label(RichText::new(format!("⚠ {}", notes.join(", "))).color(WARN));
+            }
+        });
+        ui.add_space(4.0);
+
+        let ctx = ui.ctx().clone();
+        for base in [Base::Hex, Base::Dec, Base::Oct, Base::Bin] {
+            if self.base_row(ui, &w, base) {
+                self.copy_base(&ctx, base);
+            }
+        }
+        ui.add_space(6.0);
+        if let Some(raw) = self.bit_grid(ui, &w) {
+            self.set_bits(raw);
+        }
+    }
+
+    /// One "HEX  FFFF 0000" row. Returns true when clicked (copy).
+    fn base_row(&self, ui: &mut egui::Ui, w: &Word, base: Base) -> bool {
+        let digits_per_word = |per_digit: u32| w.bits.div_ceil(per_digit) as usize;
+        let text = match base {
+            Base::Hex => group(
+                &format!("{:0width$X}", w.unsigned(), width = digits_per_word(4)),
+                4,
+                ' ',
+            ),
+            Base::Dec => {
+                let main = if self.signed {
+                    w.signed().to_string()
+                } else {
+                    w.unsigned().to_string()
+                };
+                let (sign, digits) = main.split_at(usize::from(main.starts_with('-')));
+                format!("{sign}{}", group(digits, 3, ','))
+            }
+            Base::Oct => group(&format!("{:o}", w.unsigned()), 3, ' '),
+            Base::Bin => group(
+                &format!("{:0width$b}", w.unsigned(), width = w.bits as usize),
+                4,
+                ' ',
+            ),
+        };
+        // The other reading of the same bits, when it differs (R-21).
+        let other = match base {
+            Base::Dec if self.signed && w.signed() < 0 => {
+                Some(format!("unsigned {}", w.unsigned()))
+            }
+            Base::Dec if !self.signed && w.signed() < 0 => Some(format!("signed {}", w.signed())),
+            _ => None,
+        };
+
+        let response = ui
+            .horizontal(|ui| {
+                ui.add_sized(
+                    [36.0, 18.0],
+                    egui::Label::new(
+                        RichText::new(base.name().to_uppercase())
+                            .font(mono(12.0))
+                            .color(DIM),
+                    ),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(&text).font(mono(15.0)))
+                        .truncate()
+                        .selectable(false),
+                );
+                if let Some(other) = other {
+                    ui.label(RichText::new(other).font(mono(12.0)).color(DIM));
+                }
+            })
+            .response
+            .interact(Sense::click());
+        if response.hovered() {
+            ui.painter().rect_stroke(
+                response.rect.expand(1.0),
+                3.0,
+                Stroke::new(1.0, ui.visuals().widgets.hovered.bg_stroke.color),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let shortcut = base.name().chars().next().unwrap().to_ascii_uppercase();
+        response
+            .on_hover_text(format!(
+                "Click to copy as {} (Ctrl+Shift+{shortcut})",
+                self.literal(w, base)
+            ))
+            .clicked()
+    }
+
+    /// The bits, most significant first. Click toggles a bit; dragging paints the same state
+    /// across bits. Returns the new bits if any changed.
+    fn bit_grid(&mut self, ui: &mut egui::Ui, w: &Word) -> Option<u64> {
+        let per_line_width = |n: u32| {
+            n as f32 * BIT_W
+                + (n / 4) as f32 * NIBBLE_GAP
+                + (n / 8) as f32 * (BYTE_GAP - NIBBLE_GAP)
+        };
+        let per_line = [32u32, 16, 8]
+            .into_iter()
+            .find(|&n| n <= w.bits && per_line_width(n) <= ui.available_width())
+            .unwrap_or(8)
+            .min(w.bits);
+
+        let (pointer, primary_down, primary_pressed) = ui.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.primary_down(),
+                i.pointer.primary_pressed(),
+            )
+        });
+        // A quick click can press and release within one frame, so the press itself toggles;
+        // the drag state only matters while the button stays down.
+        if !primary_down && !primary_pressed {
+            self.bit_drag = None;
+        }
+        let mut raw = w.raw;
+        let mut any_hovered = false;
+        let painter = ui.painter().clone();
+
+        for line in 0..w.bits / per_line {
+            let high = w.bits - 1 - line * per_line;
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(per_line_width(per_line), BIT_H + 12.0),
+                Sense::click_and_drag(),
+            );
+            let mut x = rect.left();
+            for k in 0..per_line {
+                let i = high - k;
+                let bit_rect = egui::Rect::from_min_size(
+                    egui::pos2(x, rect.top()),
+                    egui::vec2(BIT_W - 2.0, BIT_H),
+                );
+                let on = raw >> i & 1 == 1;
+                let hovered =
+                    pointer.is_some_and(|p| bit_rect.expand2(egui::vec2(1.0, 0.0)).contains(p));
+                any_hovered |= hovered;
+
+                if hovered && primary_pressed {
+                    self.bit_drag = Some(!on);
+                    raw ^= 1 << i;
+                } else if let (true, Some(target)) = (hovered && primary_down, self.bit_drag)
+                    && on != target
+                {
+                    raw ^= 1 << i;
+                }
+                let on = raw >> i & 1 == 1;
+
+                let fill = if hovered {
+                    ui.visuals().widgets.hovered.weak_bg_fill
+                } else {
+                    ui.visuals().extreme_bg_color
+                };
+                painter.rect_filled(bit_rect, 2.0, fill);
+                let color = if on { ACCENT } else { DIM };
+                painter.text(
+                    bit_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    if on { "1" } else { "0" },
+                    mono(13.0),
+                    color,
+                );
+                if i.is_multiple_of(4) {
+                    painter.text(
+                        egui::pos2(bit_rect.right(), bit_rect.bottom() + 1.0),
+                        egui::Align2::RIGHT_TOP,
+                        i.to_string(),
+                        mono(9.0),
+                        DIM,
+                    );
+                }
+
+                x += BIT_W;
+                if i.is_multiple_of(4) {
+                    x += if i.is_multiple_of(8) {
+                        BYTE_GAP
+                    } else {
+                        NIBBLE_GAP
+                    };
+                }
+            }
+        }
+        if any_hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        (raw != w.raw).then_some(raw)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Base {
+    Hex,
+    Dec,
+    Oct,
+    Bin,
+}
+
+impl Base {
+    fn name(self) -> &'static str {
+        match self {
+            Base::Hex => "hex",
+            Base::Dec => "dec",
+            Base::Oct => "oct",
+            Base::Bin => "bin",
+        }
+    }
+}

@@ -32,12 +32,14 @@ src/
     parser.rs    tokens -> AST (Pratt parser)
     eval.rs      AST -> Value
     value.rs     number type wrapper (arbitrary precision) + int views
-    format.rs    Value -> strings (dec/hex/oct/bin, grouping)
+    format.rs    Value -> decimal display string
+    word.rs      fixed-width integer views (word size, signedness) + digit grouping
   history.rs     SQLite store: append step, page, prune, key/value state
   app/
     mod.rs       App state + actions (commit, fork, recall…); eframe::App lays out panels
     input.rs     expression line, live result, toast
     history_panel.rs  virtualised history list, row actions, prune dialog
+    programmer.rs     bases, word size/signedness, bit grid
     widgets.rs   palette + small shared drawing helpers
 ```
 

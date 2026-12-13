@@ -5,10 +5,12 @@ mod format;
 mod lexer;
 mod parser;
 mod value;
+mod word;
 
 pub use eval::{AngleUnit, Settings, eval};
 pub use format::decimal;
 pub use value::Value;
+pub use word::{Word, group};
 
 use parser::{Expr, Kind};
 use std::ops::Range;
