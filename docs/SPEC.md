@@ -40,7 +40,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-14 | P2 | Unix timestamp ↔ date/time, and `#RRGGBB` colour preview/split. |
 | R-15 | P1 | **Show the interpretation** of ambiguous-precedence expressions, with implicit parentheses, in the preview (see D-2). |
 | R-16 | P1 | **Multi-line paste.** Pasting several lines runs each one as a step, in order. |
-| R-17 | P0 | **Results are never clipped.** Long results shrink to fit the width down to a readable size, then wrap. Huge results (>1000 chars) show the start plus the digit count; copying always gives the full value. An exact non-terminating fraction also shows the fraction itself (`= 1/3`). |
+| R-17 | P0 | **Results are never clipped.** Long results shrink to fit the width down to a readable size, then wrap. Huge results (>1000 chars) show the start plus the digit count; copying always gives the full value. A dim *show all (N digits)* link under a shortened result opens every digit in a scrollable, selectable monospace view (wrapped to the width, at most 40% of the window high, with *Copy all*); only the rows in sight are laid out, so a million digits stay fast. A selection in it copies itself with Ctrl+C. An exact non-terminating fraction also shows the fraction itself (`= 1/3`). |
 
 ## 3. Programmer panel (always visible when there's room)
 

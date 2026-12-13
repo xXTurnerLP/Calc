@@ -126,9 +126,10 @@ impl App {
                 ui.visuals().strong_text_color()
             };
             let full = text.clone();
+            let int = value.to_int().is_some();
             // Exact integers are always shown whole. Anything rounded shows as many digits as
             // fit at full size: readable first, and Ctrl+C still copies every digit.
-            let shown = if value.to_int().is_some() {
+            let shown = if int {
                 shorten(text)
             } else {
                 let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(RESULT_SIZE), '0'));
@@ -144,12 +145,21 @@ impl App {
             if let Some(frac) = fraction(value) {
                 fit_number(ui, &format!("= {frac}"), 16.0, DIM);
             }
-            // Ctrl+C with nothing selected copies the result: the most common copy by far.
+            // Integers are only shortened past `shorten`'s limit.
+            let copy_all = show_all(ui, int && shown != full, &full);
+            // Ctrl+C with nothing selected copies the result: the most common copy by far. A
+            // selection in a label (such as the digits view) copies itself instead.
             let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
             let selected = egui::TextEdit::load_state(ui.ctx(), id)
                 .and_then(|s| s.cursor.char_range())
-                .is_some_and(|r| !r.is_empty());
-            if copy && !selected && !elsewhere {
+                .is_some_and(|r| !r.is_empty())
+                || ui
+                    .ctx()
+                    .with_plugin(|s: &mut egui::text_selection::LabelSelectionState| {
+                        s.has_selection()
+                    })
+                    .unwrap_or(false);
+            if copy_all || (copy && !selected && !elsewhere) {
                 let ctx = ui.ctx().clone();
                 self.copy(&ctx, &full, "result");
             }
@@ -296,6 +306,60 @@ fn ans_text(v: &Value) -> String {
         }
         _ => shorten(&engine::decimal(v, 16)),
     }
+}
+
+/// R-17: under a shortened result, a "show all (N digits)" link opens every digit in a
+/// scrollable, selectable view. Only the rows in sight are laid out, so a million digits cost no
+/// more per frame than a screenful. Returns whether "Copy all" was clicked.
+fn show_all(ui: &mut egui::Ui, shortened: bool, text: &str) -> bool {
+    let id = egui::Id::unique("show-all-digits");
+    if !shortened {
+        // The next long result starts closed.
+        ui.data_mut(|d| d.remove::<bool>(id));
+        return false;
+    }
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let digits = text.bytes().filter(u8::is_ascii_digit).count();
+    let label = if open {
+        "hide digits".to_string()
+    } else {
+        let digits = engine::group(&digits.to_string(), 3, ',');
+        format!("show all ({digits} digits)")
+    };
+    let mut copy = false;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if ui.link(RichText::new(label).color(DIM)).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+        if open && ui.small_button("Copy all").clicked() {
+            copy = true;
+        }
+    });
+    if !open {
+        return copy;
+    }
+    let font = mono(14.0);
+    let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
+    let max_height = ui.ctx().content_rect().height() * 0.4;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        let room = ui.available_width() - ui.spacing().scroll.bar_width - 4.0;
+        let per_row = ((room / char_w) as usize).max(10);
+        let rows = text.len().div_ceil(per_row);
+        egui::ScrollArea::vertical()
+            .max_height(max_height)
+            .auto_shrink([false, true])
+            .show_rows(ui, row_h, rows, |ui, range| {
+                for row in range {
+                    let start = row * per_row;
+                    // Decimal text is ASCII, so any byte offset is a char boundary.
+                    let line = text.get(start..(start + per_row).min(text.len()));
+                    let line = RichText::new(line.unwrap_or_default()).font(font.clone());
+                    ui.add(egui::Label::new(line).extend());
+                }
+            });
+    });
+    copy
 }
 
 /// The live result, right-aligned: `x = ` before it when the input assigns a variable, so it's
