@@ -137,6 +137,14 @@ impl Evaluator<'_> {
                 .cloned()
                 .ok_or_else(|| Error::new(format!("no step #{id}"), e.span.clone())),
             Kind::Assign { value, .. } => self.eval(value),
+            Kind::Unit(x, unit) => {
+                let bytes = Value::from(unit.bytes as i64);
+                self.binary(Op::Mul, self.eval(x)?, bytes, &x.span, &e.span)
+            }
+            Kind::In(x, unit) => {
+                let bytes = Value::from(unit.bytes as i64);
+                self.binary(Op::Div, self.eval(x)?, bytes, &x.span, &e.span)
+            }
         }
     }
 
@@ -548,9 +556,9 @@ impl Evaluator<'_> {
     }
 }
 
-/// Names a variable can't take: constants, `ans` and functions.
+/// Names a variable can't take: constants, `ans`, `in` and functions. (Units are not names.)
 fn is_builtin(name: &str) -> bool {
-    matches!(name, "pi" | "π" | "tau" | "τ" | "e" | "ans") || is_function(name)
+    matches!(name, "pi" | "π" | "tau" | "τ" | "e" | "ans" | "in") || is_function(name)
 }
 
 fn is_function(name: &str) -> bool {
@@ -900,6 +908,46 @@ mod tests {
                 .contains("built-in")
         );
         assert_eq!(eval_env("pi = 1/0", &vars).unwrap_err().span, 0..2);
+    }
+
+    #[test]
+    fn data_size_units() {
+        assert_eq!(calc("4KiB"), "4096");
+        assert_eq!(calc("1.5 GiB"), "1610612736");
+        assert_eq!(calc("512MB"), "512000000");
+        assert_eq!(calc("2TB"), "2000000000000");
+        assert_eq!(calc("100B"), "100");
+        assert_eq!(calc("1 kb"), "1000");
+        assert_eq!(calc("1 PiB"), "1125899906842624");
+        assert_eq!(calc("3GiB in MiB"), "3072");
+        assert_eq!(calc("1536 in KiB"), "1.5", "plain numbers are bytes");
+        assert_eq!(
+            calc("1 GB in GiB"),
+            "0.931322574615478515625",
+            "stays exact"
+        );
+        assert_eq!(calc("1 GiB / 4 KiB"), "262144");
+        assert_eq!(calc("1 GiB + 512 MiB in MiB"), "1536");
+        assert_eq!(calc("2 ** 10 KiB"), "1048576");
+        assert_eq!(calc("-1 KiB"), "-1024");
+        assert_eq!(calc("0x10 KiB"), "16384");
+        assert_eq!(calc("pi KB"), calc("pi * 1000"));
+        let s = Settings::default();
+        let ans = Value::from(1 << 20);
+        let v = eval("in KiB", Some(&ans), &s).unwrap();
+        assert_eq!(v, Value::from(1024), "'in' chains from ans");
+        let vars = HashMap::new();
+        let o = eval_env("x = 2 GiB in MiB", &vars).unwrap();
+        assert_eq!(
+            (o.value, o.assign.as_deref()),
+            (Value::from(2048), Some("x"))
+        );
+        assert!(
+            eval_env("in = 3", &vars)
+                .unwrap_err()
+                .msg
+                .contains("built-in")
+        );
     }
 
     #[test]

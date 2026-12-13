@@ -65,7 +65,7 @@ fn collect_ans(e: &Expr, out: &mut Vec<(Range<usize>, bool)>) {
         Kind::Ident(name) if name == "ans" => out.push((e.span.clone(), false)),
         Kind::Num(_) | Kind::Ident(_) | Kind::Step(_) => {}
         Kind::Assign { value, .. } => collect_ans(value, out),
-        Kind::Unary(_, x) => collect_ans(x, out),
+        Kind::Unary(_, x) | Kind::Unit(x, _) | Kind::In(x, _) => collect_ans(x, out),
         Kind::Binary(_, a, b) => {
             collect_ans(a, out);
             collect_ans(b, out);
@@ -125,5 +125,10 @@ mod tests {
         assert_eq!(expand_ans("* 2", "x = 5").as_deref(), Some("5 * 2"));
         assert_eq!(expand_ans("ans + 1", "#12").as_deref(), Some("#12 + 1"));
         assert_eq!(expand_ans("x = 1", "5"), None);
+        assert_eq!(
+            expand_ans("in MiB", "2 GiB + 1").as_deref(),
+            Some("(2 GiB + 1) in MiB")
+        );
+        assert_eq!(expand_ans("ans KiB", "4").as_deref(), Some("4 KiB"));
     }
 }
