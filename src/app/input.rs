@@ -1,0 +1,157 @@
+//! The expression input line, the live result, and the toast.
+
+use super::App;
+use super::widgets::{ACCENT, DIM, ERROR, fit_number, fraction, mono, shorten};
+use crate::engine::AngleUnit;
+use eframe::egui::{
+    self, Align2, RichText, Stroke, TextFormat,
+    text::{CCursor, CCursorRange, LayoutJob},
+};
+use std::ops::Range;
+
+const INPUT_SIZE: f32 = 20.0;
+const RESULT_SIZE: f32 = 32.0;
+
+impl App {
+    pub(super) fn input_area(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let history =
+                egui::Button::new(RichText::new("🕓").size(14.0)).selected(self.show_history);
+            if ui.add(history).on_hover_text("History (Ctrl+H)").clicked() {
+                self.toggle_history();
+            }
+            let angle = match self.settings.angle {
+                AngleUnit::Deg => "DEG",
+                AngleUnit::Rad => "RAD",
+                AngleUnit::Grad => "GRAD",
+            };
+            let button = egui::Button::new(RichText::new(angle).font(mono(13.0)));
+            if ui.add(button).on_hover_text("Angle unit (Alt+A)").clicked() {
+                self.cycle_angle();
+            }
+            if let Some(c) = &self.current {
+                let text = RichText::new(format!("ans = {}", shorten(&c.full_expr)))
+                    .font(mono(12.0))
+                    .color(DIM);
+                ui.add(egui::Label::new(text).truncate()).on_hover_text(
+                    "The result new input continues from. Click a history row to change it.",
+                );
+            }
+        });
+        ui.add_space(4.0);
+
+        let err_span = self.error.as_ref().map(|e| e.span.clone());
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+            ui.fonts_mut(|f| f.layout_job(highlight(buf.as_str(), err_span.as_ref(), ui)))
+        };
+        let id = egui::Id::unique("expression-input");
+        let edit = egui::TextEdit::singleline(&mut self.input)
+            .id(id)
+            .hint_text("Type an expression…  (* 2 continues from ans)")
+            .desired_width(f32::INFINITY)
+            .layouter(&mut layouter);
+        let response = ui.add(edit);
+        if self.prune.is_none() {
+            response.request_focus();
+        }
+        if std::mem::take(&mut self.move_cursor_to_end)
+            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+        {
+            let end = CCursor::new(self.input.chars().count());
+            state.cursor.set_char_range(Some(CCursorRange::one(end)));
+            state.store(ui.ctx(), id);
+        }
+        if response.changed() {
+            self.recall = None;
+            self.input_changed();
+        }
+
+        if let Some((value, text)) = &self.preview {
+            let color = if self.error.is_some() {
+                DIM
+            } else {
+                ui.visuals().strong_text_color()
+            };
+            let full = text.clone();
+            // Exact integers are always shown whole. Anything rounded shows as many digits as
+            // fit at full size: readable first, and Ctrl+C still copies every digit.
+            let shown = if value.to_int().is_some() {
+                shorten(text)
+            } else {
+                let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(RESULT_SIZE), '0'));
+                let fit = (ui.available_width() / char_w) as usize;
+                let digits = fit.saturating_sub(7).clamp(12, self.settings.digits);
+                crate::engine::decimal(value, digits)
+            };
+            let response = fit_number(ui, &shown, RESULT_SIZE, color);
+            if shown != full {
+                response.on_hover_text(shorten(&full));
+            }
+            if let Some(frac) = fraction(value) {
+                fit_number(ui, &format!("= {frac}"), 16.0, DIM);
+            }
+            // Ctrl+C with nothing selected copies the result: the most common copy by far.
+            let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+            let selected = egui::TextEdit::load_state(ui.ctx(), id)
+                .and_then(|s| s.cursor.char_range())
+                .is_some_and(|r| !r.is_empty());
+            if copy && !selected {
+                let ctx = ui.ctx().clone();
+                self.copy(&ctx, &full, "result");
+            }
+        }
+        if let Some(e) = &self.error {
+            ui.label(RichText::new(&e.msg).color(ERROR));
+        }
+    }
+
+    pub(super) fn draw_toast(&mut self, ctx: &egui::Context) {
+        let Some((msg, until)) = &self.toast else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        if now > *until {
+            self.toast = None;
+            return;
+        }
+        egui::Area::new(egui::Id::unique("toast"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -24.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .stroke(Stroke::new(1.0, ACCENT))
+                    .show(ui, |ui| ui.label(msg.as_str()));
+            });
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+    }
+}
+
+/// Lay out the input with the error span (if any) underlined in red.
+fn highlight(text: &str, err: Option<&Range<usize>>, ui: &egui::Ui) -> LayoutJob {
+    let normal = TextFormat {
+        font_id: mono(INPUT_SIZE),
+        color: ui.visuals().text_color(),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    match err {
+        // The span can be one frame stale while typing: check it still fits.
+        Some(s)
+            if s.start < s.end
+                && text.is_char_boundary(s.start)
+                && text.is_char_boundary(s.end.min(text.len())) =>
+        {
+            let end = s.end.min(text.len());
+            let bad = TextFormat {
+                color: ERROR,
+                underline: Stroke::new(1.5, ERROR),
+                ..normal.clone()
+            };
+            job.append(&text[..s.start], 0.0, normal.clone());
+            job.append(&text[s.start..end], 0.0, bad);
+            job.append(&text[end..], 0.0, normal);
+        }
+        _ => job.append(text, 0.0, normal),
+    }
+    job
+}

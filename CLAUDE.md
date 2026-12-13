@@ -33,8 +33,12 @@ src/
     eval.rs      AST -> Value
     value.rs     number type wrapper (arbitrary precision) + int views
     format.rs    Value -> strings (dec/hex/oct/bin, grouping)
-  history.rs     SQLite store: append step, page, search, prune
-  app.rs         app state + drawing (eframe::App). Split into ui/ only when it gets big.
+  history.rs     SQLite store: append step, page, prune, key/value state
+  app/
+    mod.rs       App state + actions (commit, fork, recall…); eframe::App lays out panels
+    input.rs     expression line, live result, toast
+    history_panel.rs  virtualised history list, row actions, prune dialog
+    widgets.rs   palette + small shared drawing helpers
 ```
 
 - `engine` must never depend on `ui`, `egui`, or `history`. This is the one hard boundary.
@@ -61,6 +65,12 @@ src/
 - `**` is power. `^` is XOR (D-1).
 - Precedence: unary → `**` → `* / %` → `+ -` → `<< >>` → `&` → `^` → `|` (D-2).
 - Every history step stores the eval settings it used, so replaying it gives the same result.
+
+## Data
+
+- `history.db` lives in `%APPDATA%\Calc` (Windows) or `~/.local/share/calc` (Linux).
+- **Set `CALC_DATA_DIR` to use another folder.** Always do this when running the app for testing, so the user's real history stays clean.
+- The schema is versioned with `PRAGMA user_version` in `History::init`. Add a migration step there and never edit an old one.
 
 ## Commands
 

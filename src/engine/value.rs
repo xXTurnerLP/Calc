@@ -54,6 +54,34 @@ impl Value {
     }
 }
 
+impl Value {
+    /// Lossless text form for storage: `n/d` for exact values, `~significand e exponent`
+    /// (base 10) for approximations.
+    pub fn to_storage(&self) -> String {
+        match self {
+            Value::Exact(r) => format!("{}/{}", r.numerator(), r.denominator()),
+            Value::Approx(d) => format!("~{}e{}", d.repr().significand(), d.repr().exponent()),
+        }
+    }
+
+    pub fn from_storage(s: &str) -> Option<Value> {
+        if let Some(rest) = s.strip_prefix('~') {
+            let (sig, exp) = rest.split_once('e')?;
+            let sig: IBig = sig.parse().ok()?;
+            let digits = sig.to_string().trim_start_matches('-').len();
+            let d = DBig::from_parts(sig, exp.parse().ok()?);
+            // Keep at least the stored digits of precision.
+            return Some(Value::Approx(d.with_precision(digits.max(1)).value()));
+        }
+        let (n, d) = s.split_once('/')?;
+        let d: dashu::integer::UBig = d.parse().ok()?;
+        if d == dashu::integer::UBig::ZERO {
+            return None;
+        }
+        Some(Value::Exact(RBig::from_parts(n.parse().ok()?, d)))
+    }
+}
+
 impl From<i64> for Value {
     fn from(n: i64) -> Self {
         Value::Exact(RBig::from(n))
@@ -63,5 +91,38 @@ impl From<i64> for Value {
 impl From<IBig> for Value {
     fn from(n: IBig) -> Self {
         Value::Exact(RBig::from(n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Settings, eval};
+
+    #[test]
+    fn storage_round_trip_is_lossless() {
+        let s = Settings::default();
+        for src in [
+            "0",
+            "-42",
+            "1/3",
+            "-5/6",
+            "2**200",
+            "sqrt(2)",
+            "-pi",
+            "1e-30 * pi",
+            "e**100",
+        ] {
+            let v = eval(src, None, &s).unwrap();
+            let back = Value::from_storage(&v.to_storage()).unwrap();
+            assert_eq!(back.to_storage(), v.to_storage(), "{src}");
+            assert_eq!(
+                crate::engine::decimal(&back, 64),
+                crate::engine::decimal(&v, 64),
+                "{src}"
+            );
+        }
+        assert_eq!(Value::from_storage("1/0"), None);
+        assert_eq!(Value::from_storage("garbage"), None);
     }
 }

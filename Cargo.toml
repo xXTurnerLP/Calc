@@ -7,6 +7,7 @@ description = "A dark, keyboard-first developer calculator"
 [dependencies]
 dashu = "0.6.3"
 eframe = "0.38.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 # Small, fast release binary. LTO + one codegen unit cost build time, not dev loops.
 [profile.release]

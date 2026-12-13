@@ -10,7 +10,54 @@ pub use eval::{AngleUnit, Settings, eval};
 pub use format::decimal;
 pub use value::Value;
 
+use parser::{Expr, Kind};
 use std::ops::Range;
+
+/// `src` with its uses of the previous result written out using `prev` (the previous step's
+/// full expression): `* 2` after `5 + 3` gives `(5 + 3) * 2`. None if `src` doesn't use it.
+pub fn expand_ans(src: &str, prev: &str) -> Option<String> {
+    let expr = parser::parse(&lexer::lex(src).ok()?, src.len()).ok()?;
+    let mut uses = Vec::new(); // (span to replace, is a leading-operator chain)
+    collect_ans(&expr, &mut uses);
+    if uses.is_empty() {
+        return None;
+    }
+    let prev = prev.trim();
+    let atomic = lexer::lex(prev)
+        .ok()
+        .and_then(|t| parser::parse(&t, prev.len()).ok())
+        .is_some_and(|e| matches!(e.kind, Kind::Num(_) | Kind::Ident(_) | Kind::Call(..)));
+    let prev = if atomic {
+        prev.to_string()
+    } else {
+        format!("({prev})")
+    };
+
+    uses.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+    let mut out = src.trim_end().to_string();
+    for (span, chained) in uses {
+        if chained {
+            out.insert_str(span.start, &format!("{prev} "));
+        } else {
+            out.replace_range(span, &prev);
+        }
+    }
+    Some(out.trim().to_string())
+}
+
+fn collect_ans(e: &Expr, out: &mut Vec<(Range<usize>, bool)>) {
+    match &e.kind {
+        Kind::Ans => out.push((e.span.clone(), true)),
+        Kind::Ident(name) if name == "ans" => out.push((e.span.clone(), false)),
+        Kind::Num(_) | Kind::Ident(_) => {}
+        Kind::Unary(_, x) => collect_ans(x, out),
+        Kind::Binary(_, a, b) => {
+            collect_ans(a, out);
+            collect_ans(b, out);
+        }
+        Kind::Call(_, args) => args.iter().for_each(|a| collect_ans(a, out)),
+    }
+}
 
 /// A user-facing error with the byte span of the input it refers to.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,5 +72,28 @@ impl Error {
             msg: msg.into(),
             span,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_ans_writes_out_chains() {
+        assert_eq!(expand_ans("* 2", "5 + 3").as_deref(), Some("(5 + 3) * 2"));
+        assert_eq!(expand_ans("*2", "42").as_deref(), Some("42 *2"));
+        assert_eq!(
+            expand_ans("ans / ans", "1+1").as_deref(),
+            Some("(1+1) / (1+1)")
+        );
+        assert_eq!(
+            expand_ans("sqrt(ans)", "sqrt(2)").as_deref(),
+            Some("sqrt(sqrt(2))")
+        );
+        assert_eq!(expand_ans("!", "5").as_deref(), Some("5 !"));
+        assert_eq!(expand_ans("2 + 2", "5"), None);
+        assert_eq!(expand_ans("-1", "5"), None, "leading minus is a sign");
+        assert_eq!(expand_ans("* (", "5"), None, "invalid input");
     }
 }

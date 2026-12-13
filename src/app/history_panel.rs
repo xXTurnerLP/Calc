@@ -1,0 +1,266 @@
+//! The history list (R-40..R-48) and the prune dialog (R-45).
+
+use super::App;
+use super::widgets::{ACCENT, DIM, WARN, mono, shorten};
+use crate::history::Step;
+use eframe::egui::{self, RichText, Sense, Stroke};
+
+/// History rows have a fixed height so the list can be virtualised (R-44).
+const ROW_HEIGHT: f32 = 46.0;
+
+enum RowAction {
+    Continue(Step),
+    Edit(Step),
+    Pin(i64, bool),
+    Delete(i64),
+    Copy(String, &'static str),
+}
+
+pub struct PruneDialog {
+    days: u32,
+    keep: usize,
+    /// What the user is about to confirm.
+    confirm: Option<Prune>,
+}
+
+#[derive(Clone, Copy)]
+enum Prune {
+    OlderThan(u32),
+    KeepLast(usize),
+}
+
+impl App {
+    pub(super) fn history_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("History").strong());
+            ui.label(RichText::new(format!("{} steps", self.history.count)).color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Prune…").clicked() {
+                    self.prune = Some(PruneDialog {
+                        days: 90,
+                        keep: 10_000,
+                        confirm: None,
+                    });
+                }
+            });
+        });
+        ui.separator();
+
+        let mut action = None;
+        let current_id = self.current.as_ref().and_then(|c| c.id);
+        let count = self.history.count;
+        if count == 0 {
+            ui.label(RichText::new("Steps you commit with Enter appear here, forever.").color(DIM));
+        }
+        egui::ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .show_rows(ui, ROW_HEIGHT, count, |ui, rows| {
+                let mut prev_id = None;
+                for i in rows {
+                    if prev_id.is_none() && i > 0 {
+                        let above = self.history.row(&self.db, i - 1).map(|s| s.map(|s| s.id));
+                        prev_id = self.check(above).flatten();
+                    }
+                    let step = self.history.row(&self.db, i).map(|s| s.cloned());
+                    let Some(Some(step)) = self.check(step) else {
+                        break;
+                    };
+                    let forked = step.parent.is_some() && step.parent != prev_id;
+                    if let Some(a) = row(ui, &step, Some(step.id) == current_id, forked) {
+                        action = Some(a);
+                    }
+                    prev_id = Some(step.id);
+                }
+            });
+
+        let ctx = ui.ctx().clone();
+        match action {
+            Some(RowAction::Continue(step)) => self.continue_from(&step),
+            Some(RowAction::Edit(step)) => self.edit_step(&step),
+            Some(RowAction::Pin(id, pinned)) => {
+                let r = self.db.set_pinned(id, pinned);
+                self.check(r);
+                self.reload_history();
+            }
+            Some(RowAction::Delete(id)) => {
+                let r = self.db.delete(id);
+                self.check(r);
+                self.after_delete();
+            }
+            Some(RowAction::Copy(text, what)) => self.copy(&ctx, &text, what),
+            None => {}
+        }
+    }
+
+    /// The current step may be gone: its value still works as `ans`, but new steps can't
+    /// point at it any more.
+    fn after_delete(&mut self) {
+        if let Some(id) = self.current.as_ref().and_then(|c| c.id) {
+            let exists = self.db.get(id).map(|s| s.is_some());
+            if self.check(exists) == Some(false) {
+                self.current.as_mut().unwrap().id = None;
+            }
+        }
+        self.reload_history();
+    }
+
+    pub(super) fn prune_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.prune else {
+            return;
+        };
+        let size = self.db.size_bytes().unwrap_or(0);
+        let mut close = false;
+        let mut run = None;
+        let modal = egui::Modal::new(egui::Id::unique("prune")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.heading("Prune history");
+            ui.label(
+                RichText::new(format!(
+                    "{} steps, {:.1} MB on disk. Pinned steps are never pruned.",
+                    self.history.count,
+                    size as f64 / 1_048_576.0
+                ))
+                .color(DIM),
+            );
+            ui.add_space(8.0);
+            match dialog.confirm {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.label("Delete steps older than");
+                        ui.add(egui::DragValue::new(&mut dialog.days).range(1..=36_500));
+                        ui.label("days");
+                        if ui.button("Delete…").clicked() {
+                            dialog.confirm = Some(Prune::OlderThan(dialog.days));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Keep only the newest");
+                        ui.add(egui::DragValue::new(&mut dialog.keep).range(1..=100_000_000));
+                        ui.label("steps");
+                        if ui.button("Delete…").clicked() {
+                            dialog.confirm = Some(Prune::KeepLast(dialog.keep));
+                        }
+                    });
+                    ui.add_space(8.0);
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                }
+                Some(prune) => {
+                    let what = match prune {
+                        Prune::OlderThan(d) => format!("all unpinned steps older than {d} days"),
+                        Prune::KeepLast(n) => format!("all unpinned steps except the newest {n}"),
+                    };
+                    ui.label(
+                        RichText::new(format!("Delete {what}? This can't be undone.")).color(WARN),
+                    );
+                    ui.horizontal(|ui| {
+                        let delete = egui::Button::new(RichText::new("Delete").color(WARN))
+                            .stroke(Stroke::new(1.0, WARN));
+                        if ui.add(delete).clicked() {
+                            run = Some(prune);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            dialog.confirm = None;
+                        }
+                    });
+                }
+            }
+        });
+        if modal.should_close() {
+            close = true;
+        }
+
+        if let Some(prune) = run {
+            let deleted = match prune {
+                Prune::OlderThan(days) => self.db.delete_older_than_days(days),
+                Prune::KeepLast(n) => self.db.keep_last(n),
+            };
+            if let Some(n) = self.check(deleted) {
+                let r = self.db.vacuum();
+                self.check(r);
+                self.toast(ctx, format!("Deleted {n} steps"));
+            }
+            self.after_delete();
+            close = true;
+        }
+        if close {
+            self.prune = None;
+        }
+    }
+}
+
+/// One history row: the full expression above, the result below. Click continues from it,
+/// double-click edits it, right-click shows everything else.
+fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option<RowAction> {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    let visuals = ui.visuals();
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    if is_current {
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+        ui.painter().rect_filled(bar, 1.0, ACCENT);
+    }
+
+    let inner = rect.shrink2(egui::vec2(8.0, 4.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    child.horizontal(|ui| {
+        if step.pinned {
+            ui.label(RichText::new("★").color(ACCENT).size(12.0));
+        }
+        if forked {
+            ui.label(RichText::new("⎇").color(DIM).size(12.0))
+                .on_hover_text(format!("Branches from step #{}", step.parent.unwrap_or(0)));
+        }
+        let expr = RichText::new(&step.full_expr).font(mono(13.0)).color(DIM);
+        ui.add(egui::Label::new(expr).truncate().selectable(false));
+    });
+    child.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+        let result = RichText::new(shorten(&step.result))
+            .font(mono(16.0))
+            .color(ui.visuals().text_color());
+        ui.add(egui::Label::new(result).truncate().selectable(false));
+    });
+
+    let response = response.on_hover_text_at_pointer(
+        "Click: continue from this result\nDouble-click: edit this expression\nRight-click: more",
+    );
+    let mut action = None;
+    if response.double_clicked() {
+        action = Some(RowAction::Edit(step.clone()));
+    } else if response.clicked() {
+        action = Some(RowAction::Continue(step.clone()));
+    }
+    response.context_menu(|ui| {
+        if ui.button("Continue from this result").clicked() {
+            action = Some(RowAction::Continue(step.clone()));
+        }
+        if ui.button("Edit expression").clicked() {
+            action = Some(RowAction::Edit(step.clone()));
+        }
+        ui.separator();
+        if ui.button("Copy result").clicked() {
+            action = Some(RowAction::Copy(step.result.clone(), "result"));
+        }
+        if ui.button("Copy expression").clicked() {
+            action = Some(RowAction::Copy(step.full_expr.clone(), "expression"));
+        }
+        ui.separator();
+        let pin = if step.pinned {
+            "Unpin"
+        } else {
+            "Pin (never pruned)"
+        };
+        if ui.button(pin).clicked() {
+            action = Some(RowAction::Pin(step.id, !step.pinned));
+        }
+        if ui.button("Delete").clicked() {
+            action = Some(RowAction::Delete(step.id));
+        }
+    });
+    action
+}

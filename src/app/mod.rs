@@ -1,0 +1,380 @@
+//! App state and actions. Drawing lives in the submodules, which can see these private fields.
+
+mod history_panel;
+mod input;
+mod widgets;
+
+use crate::engine::{self, AngleUnit, Settings, Value};
+use crate::history::{self, History, NewStep, Step};
+use eframe::egui::{self, Key, Modifiers};
+use std::collections::HashMap;
+
+pub const WINDOW_SIZE_KEY: &str = "window_size";
+const PAGE_SIZE: usize = 64;
+
+pub struct App {
+    db: History,
+    /// Shown as a banner: history can't be saved, or a database call failed.
+    db_warning: Option<String>,
+    input: String,
+    settings: Settings,
+    /// The step new input continues from. Its result is `ans`.
+    current: Option<Current>,
+    /// The last successful evaluation of the current input. Kept (dimmed) while the input is
+    /// incomplete or wrong, so the result never flickers away while typing.
+    preview: Option<(Value, String)>,
+    error: Option<engine::Error>,
+    history: HistoryView,
+    /// Row being shown while walking history with Up/Down (R-48).
+    recall: Option<usize>,
+    show_history: bool,
+    prune: Option<history_panel::PruneDialog>,
+    /// A short confirmation like "Copied hex", shown until the given time.
+    toast: Option<(String, f64)>,
+    saved_window_size: Option<egui::Vec2>,
+    /// Set after replacing the input programmatically, so typing continues at the end.
+    move_cursor_to_end: bool,
+}
+
+struct Current {
+    /// None once the step has been pruned: its value still works as `ans`.
+    id: Option<i64>,
+    full_expr: String,
+    value: Value,
+}
+
+impl Current {
+    fn from_step(step: &Step) -> Option<Self> {
+        Some(Self {
+            id: Some(step.id),
+            full_expr: step.full_expr.clone(),
+            value: Value::from_storage(&step.value)?,
+        })
+    }
+}
+
+/// Steps loaded from the database in pages, on demand, so a million-step history costs no
+/// more than the rows on screen (R-44).
+#[derive(Default)]
+struct HistoryView {
+    count: usize,
+    pages: HashMap<usize, Vec<Step>>,
+}
+
+impl HistoryView {
+    fn reload(&mut self, db: &History) -> history::Result<()> {
+        self.pages.clear();
+        self.count = db.count()?;
+        Ok(())
+    }
+
+    fn row(&mut self, db: &History, i: usize) -> history::Result<Option<&Step>> {
+        let page = i / PAGE_SIZE;
+        if let std::collections::hash_map::Entry::Vacant(e) = self.pages.entry(page) {
+            e.insert(db.page(page * PAGE_SIZE, PAGE_SIZE)?);
+        }
+        Ok(self.pages[&page].get(i % PAGE_SIZE))
+    }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, db: History, db_warning: Option<String>) -> Self {
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
+        let mut app = Self {
+            db,
+            db_warning,
+            input: String::new(),
+            settings: Settings::default(),
+            current: None,
+            preview: None,
+            error: None,
+            history: HistoryView::default(),
+            recall: None,
+            show_history: true,
+            prune: None,
+            toast: None,
+            saved_window_size: None,
+            move_cursor_to_end: true,
+        };
+        app.restore();
+        app.evaluate();
+        app
+    }
+
+    /// Pick up where the last session left off (R-61).
+    fn restore(&mut self) {
+        let input = self.db.state("input");
+        if let Some(input) = self.check(input).flatten() {
+            self.input = input;
+        }
+        let angle = self.db.state("angle");
+        if let Some(angle) = self.check(angle).flatten() {
+            self.settings.angle = history::angle_from_str(&angle);
+        }
+        let shown = self.db.state("show_history");
+        if let Some(shown) = self.check(shown).flatten() {
+            self.show_history = shown != "0";
+        }
+        let saved = self.saved_current();
+        self.current = saved.or_else(|| {
+            let last = self.db.last();
+            self.check(last)
+                .flatten()
+                .as_ref()
+                .and_then(Current::from_step)
+        });
+        self.reload_history();
+    }
+
+    /// The current value is stored itself, not just its step id: the step may be pruned.
+    fn saved_current(&mut self) -> Option<Current> {
+        let value = self.db.state("ans_value");
+        let value = Value::from_storage(&self.check(value).flatten()?)?;
+        let expr = self.db.state("ans_expr");
+        let full_expr = self.check(expr).flatten().unwrap_or_default();
+        let id = self.db.state("current");
+        let id = self.check(id).flatten().and_then(|s| s.parse::<i64>().ok());
+        let id = id.filter(|&id| matches!(self.db.get(id), Ok(Some(_))));
+        Some(Current {
+            id,
+            full_expr,
+            value,
+        })
+    }
+
+    /// Keep the app running on a database error, but say so.
+    fn check<T>(&mut self, r: history::Result<T>) -> Option<T> {
+        r.map_err(|e| self.db_warning = Some(format!("History error: {e}")))
+            .ok()
+    }
+
+    fn reload_history(&mut self) {
+        let r = self.history.reload(&self.db);
+        self.check(r);
+    }
+
+    fn save_state(&mut self, key: &str, value: &str) {
+        let r = self.db.set_state(key, value);
+        self.check(r);
+    }
+
+    fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), ctx.input(|i| i.time) + 1.5));
+    }
+
+    fn copy(&mut self, ctx: &egui::Context, text: &str, what: &str) {
+        ctx.copy_text(text.to_string());
+        self.toast(ctx, format!("Copied {what}"));
+    }
+
+    fn set_input(&mut self, text: String) {
+        self.input = text;
+        self.input_changed();
+    }
+
+    fn input_changed(&mut self) {
+        let input = self.input.clone();
+        self.save_state("input", &input);
+        self.evaluate();
+    }
+
+    fn evaluate(&mut self) {
+        if self.input.trim().is_empty() {
+            self.preview = None;
+            self.error = None;
+            return;
+        }
+        let ans = self.current.as_ref().map(|c| &c.value);
+        match engine::eval(&self.input, ans, &self.settings) {
+            Ok(v) => {
+                let text = engine::decimal(&v, self.settings.digits);
+                self.preview = Some((v, text));
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn commit(&mut self) {
+        if self.error.is_some() {
+            return;
+        }
+        let Some((value, text)) = self.preview.take() else {
+            return;
+        };
+        let expr = self.input.trim().to_string();
+        let full_expr = self
+            .current
+            .as_ref()
+            .and_then(|c| engine::expand_ans(&expr, &c.full_expr))
+            .unwrap_or_else(|| expr.clone());
+        let stored = value.to_storage();
+        let id = self.db.append(&NewStep {
+            parent: self.current.as_ref().and_then(|c| c.id),
+            expr: &expr,
+            full_expr: &full_expr,
+            result: &text,
+            value: &stored,
+            angle: self.settings.angle,
+        });
+        let Some(id) = self.check(id) else {
+            // Not saved: keep the input and preview so nothing is lost.
+            self.preview = Some((value, text));
+            return;
+        };
+        self.set_current(Current {
+            id: Some(id),
+            full_expr,
+            value,
+        });
+        self.reload_history();
+        self.recall = None;
+        self.set_input(String::new());
+    }
+
+    fn set_current(&mut self, current: Current) {
+        let id = current.id.map(|id| id.to_string()).unwrap_or_default();
+        self.save_state("current", &id);
+        self.save_state("ans_expr", &current.full_expr);
+        self.save_state("ans_value", &current.value.to_storage());
+        self.current = Some(current);
+    }
+
+    /// Continue from an older step: the next commit branches off it (R-42).
+    fn continue_from(&mut self, step: &Step) {
+        if let Some(current) = Current::from_step(step) {
+            self.set_current(current);
+            self.evaluate();
+        }
+    }
+
+    /// Load a step's expression for editing, in the same context it was evaluated in: continue
+    /// from its parent, so the edit becomes a sibling branch. If the parent is gone, the full
+    /// expression stands on its own.
+    fn edit_step(&mut self, step: &Step) {
+        let parent = step.parent.map(|id| self.db.get(id));
+        let parent = parent.and_then(|r| self.check(r)).flatten();
+        match parent {
+            Some(parent) if step.expr != step.full_expr => {
+                self.continue_from(&parent);
+                self.set_input(step.expr.clone());
+            }
+            _ => self.set_input(step.full_expr.clone()),
+        }
+        self.settings.angle = step.angle;
+        self.evaluate();
+        self.move_cursor_to_end = true;
+    }
+
+    /// Up/Down on empty input walk through earlier expressions, like a shell (R-48).
+    fn recall(&mut self, older: bool) {
+        let count = self.history.count;
+        if count == 0 {
+            return;
+        }
+        let next = match (self.recall, older) {
+            (None, true) => Some(count - 1),
+            (None, false) => return,
+            (Some(i), true) => Some(i.saturating_sub(1)),
+            (Some(i), false) if i + 1 < count => Some(i + 1),
+            (Some(_), false) => None,
+        };
+        let text = match next {
+            Some(i) => {
+                let row = self
+                    .history
+                    .row(&self.db, i)
+                    .map(|s| s.map(|s| s.expr.clone()));
+                self.check(row).flatten().unwrap_or_default()
+            }
+            None => String::new(),
+        };
+        self.recall = next;
+        self.set_input(text);
+        self.move_cursor_to_end = true;
+    }
+
+    fn cycle_angle(&mut self) {
+        self.settings.angle = match self.settings.angle {
+            AngleUnit::Deg => AngleUnit::Rad,
+            AngleUnit::Rad => AngleUnit::Grad,
+            AngleUnit::Grad => AngleUnit::Deg,
+        };
+        self.save_state("angle", history::angle_str(self.settings.angle));
+        self.evaluate();
+    }
+
+    fn toggle_history(&mut self) {
+        self.show_history = !self.show_history;
+        self.save_state("show_history", if self.show_history { "1" } else { "0" });
+    }
+
+    fn remember_window_size(&mut self, ctx: &egui::Context) {
+        let Some(rect) = ctx.input(|i| i.viewport().inner_rect) else {
+            return;
+        };
+        let size = rect.size();
+        if self.saved_window_size != Some(size) {
+            self.saved_window_size = Some(size);
+            self.save_state(WINDOW_SIZE_KEY, &format!("{},{}", size.x, size.y));
+        }
+    }
+
+    /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let dialog_open = self.prune.is_some();
+        let browsing = self.input.is_empty() || self.recall.is_some();
+        let (enter, escape, alt_a, ctrl_h, up, down) = ctx.input_mut(|i| {
+            (
+                // Consumed so the text field never sees Enter: it would drop focus, and a key
+                // typed in the same frame (fast typing right after Enter) would be lost.
+                !dialog_open && i.consume_key(Modifiers::NONE, Key::Enter),
+                !dialog_open && i.consume_key(Modifiers::NONE, Key::Escape),
+                i.consume_key(Modifiers::ALT, Key::A),
+                i.consume_key(Modifiers::COMMAND, Key::H),
+                !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            )
+        });
+        if enter {
+            self.commit();
+        }
+        if escape {
+            self.recall = None;
+            self.set_input(String::new());
+        }
+        if alt_a {
+            self.cycle_angle();
+        }
+        if ctrl_h {
+            self.toggle_history();
+        }
+        if up || down {
+            self.recall(up);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.shortcuts(&ctx);
+        self.remember_window_size(&ctx);
+
+        if let Some(warning) = &self.db_warning {
+            egui::Panel::top("warning").show(ui, |ui| {
+                ui.label(egui::RichText::new(warning).color(widgets::WARN));
+            });
+        }
+        if self.show_history {
+            egui::Panel::left("history")
+                .resizable(true)
+                .default_size(320.0)
+                .min_size(200.0)
+                .show(ui, |ui| self.history_panel(ui));
+        }
+        egui::CentralPanel::default().show(ui, |ui| self.input_area(ui));
+        self.prune_dialog(&ctx);
+        self.draw_toast(&ctx);
+    }
+}
