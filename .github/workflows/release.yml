@@ -32,10 +32,10 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path target/release/calc.exe, README.md -DestinationPath ${{ matrix.archive }}
+        run: Compress-Archive -Path target/release/calc.exe, README.md, LICENSE -DestinationPath ${{ matrix.archive }}
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: tar -czf ${{ matrix.archive }} -C target/release calc -C ../.. README.md
+        run: tar -czf ${{ matrix.archive }} -C target/release calc -C ../.. README.md LICENSE
       - uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.archive }}

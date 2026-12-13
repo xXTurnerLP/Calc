@@ -29,7 +29,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-03 | P0 | **Chaining.** If a step starts with a binary operator (`* 2`, `<< 4`, `!`), it applies to the previous result (`ans`). This makes keypad-style "5 + 3 = × 2 =" work naturally, and every step is recorded. A leading `-` is always a negative sign, never "ans minus", so typing `-5` works; use `ans - 5` to subtract. (The keypad's − button on empty input can insert `ans-`.) |
 | R-04 | P0 | **Arbitrary precision.** Integers are unbounded. Decimals use exact or high-precision arithmetic, so `0.1 + 0.2 = 0.3` and `1/3*3 = 1`. Precision for irrational results is configurable (default 64 significant digits shown, more on demand). |
 | R-05 | P0 | **Mixed-base literals:** `0x1F`, `0b1010`, `0o17`, `42`, `1e6`, and `1_000_000` (underscore separators). |
-| R-06 | P0 | **Operators:** `+ - * / % **` (power), unary `-`, bitwise `& | ^ ~ << >>`, and parentheses. Implicit multiplication (`2pi`, `3(4+1)`) is P1. `^` is XOR (D-1). |
+| R-06 | P0 | **Operators:** `+ - * / % **` (power), unary `-`, bitwise `& | ^ ~ << >>`, and parentheses. Implicit multiplication (`2pi`, `3(4+1)`) is out of scope (user decision for 1.0): `2pi` stays an error that says an operator is missing. `^` is XOR (D-1). |
 | R-07 | P0 | **Functions:** `sqrt cbrt abs floor ceil round trunc`, `sin cos tan asin acos atan atan2`, `sinh cosh tanh`, `ln log10 log2 log(x, base) exp`, `n!` / `fact`, `min max`, `gcd lcm`, `mod`. Constants: `pi e tau`. |
 | R-08 | P0 | **Angle unit** (deg/rad/grad) is shown as a toggle in the input bar and cycled with one key. It is saved with each history step. |
 | R-09 | P0 | **Errors are inline and non-destructive.** The bad token is highlighted with a short message, and input is never cleared. While the expression is incomplete (`5 + `), the last valid preview stays dimmed. |
@@ -37,7 +37,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-11 | P1 | **Variables:** `x = 5`, then use `x`. `ans` = last result. `#12` = the result of history step 12. |
 | R-12 | P1 | **Smart paste.** Accepts `1,234,567.89`, `1 234 567`, `0xFFu32`, `255u8`, `1.5f`, `0XAB`, and a trailing `h` (`FFh`). Thousands separators and C suffixes are stripped. The user sees what was normalised. |
 | R-13 | P1 | **Data-size units:** `4KiB`, `1.5 GiB`, `512MB`, plus conversion with `in` (`3GiB in MiB`). |
-| R-14 | P2 | Unix timestamp ↔ date/time, and `#RRGGBB` colour preview/split. |
+| R-14 | P2 | Unix timestamp → date/time, and `#RRGGBB` colour preview/split. Date → timestamp input is out of scope (user decision for 1.0). |
 | R-15 | P1 | **Show the interpretation** of ambiguous-precedence expressions, with implicit parentheses, in the preview (see D-2). |
 | R-16 | P1 | **Multi-line paste.** Pasting several lines runs each one as a step, in order. |
 | R-17 | P0 | **Results are never clipped.** Long results shrink to fit the width down to a readable size, then wrap. Huge results (>1000 chars) show the start plus the digit count; copying always gives the full value. An exact non-terminating fraction also shows the fraction itself (`= 1/3`). |
@@ -55,7 +55,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-26 | P1 | **Bit operations:** `rol ror sar shr shl popcnt clz ctz bswap bitrev`, `nand nor xnor`, `align_up(x, n)`, `align_down`, `next_pow2`, `bits(x, hi, lo)` for field extraction. |
 | R-27 | P1 | **Wrap mode toggle.** Off (default) = unbounded math. On = every result is masked to the word size with C-like semantics, for emulating `u32` arithmetic. The current state is always visible. |
 | R-28 | P1 | **IEEE-754 inspector:** shows f32/f64 sign, exponent and mantissa for the current value, and reinterprets hex as a float (`0x3F800000` → `1.0`). |
-| R-29 | P2 | Byte view: ASCII/char rendering, plus the value in the opposite endianness. |
+| ~~R-29~~ | — | *Dropped (user decision for 1.0):* byte view (ASCII rendering, opposite endianness). `bswap()` covers endianness. |
 
 ## 4. History (forever, forkable)
 
@@ -82,9 +82,9 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-63 | P0 | **Keypad.** Mouse-usable buttons cover digits, operators, scientific functions, and bit operations, each with a shortcut tooltip. Buttons edit the input line at its cursor (never a mode); function keys insert `name(` and wrap a selection; = commits like Enter. Shown/hidden with Alt+K. |
 | R-64 | P1 | **Command palette** (Ctrl+K) with fuzzy search over every function, setting, and action. Lists every action (with its shortcut, if any), every function (inserts `name(` at the cursor, wrapping a selection, like the keypad) and the constants pi, e, tau. Matching is a case-insensitive subsequence of the name, ranking prefixes, then contiguous matches, then word starts (`ts` finds Toggle signed); a description containing the query matches last (`root` finds sqrt). Up/Down select, Enter or a click runs and closes, Esc or a click outside closes; the expression input keeps its text and cursor. |
 | R-65 | P1 | **Always-on-top toggle** and **compact mode** (input + result only). Always on top: Ctrl+T or the ⊤ header button, saved across restarts. Compact mode: Alt+C or the ⊟ header button, saved across restarts; it shows the header row, input and result only and shrinks the window to 440×170 (resizable, min 300×110, size not saved). Leaving it restores the normal window size, which compact mode never overwrites. All shortcuts still work in compact mode; Ctrl+H and Alt+K (and their header buttons) leave compact mode instead of toggling a panel that isn't shown. |
-| R-66 | P1 | **Global hotkey** to show or hide the window from anywhere: **Win+Alt+C** (D-17). It brings the window to the front, or hides it if it's already in front. Esc on empty input hides the window. No tray icon yet (D-17). Linux: works on X11; under Wayland, global hotkeys need the desktop's own shortcut settings, so we document that. |
+| R-66 | P1 | **Global hotkey** to show or hide the window from anywhere: **Win+Alt+C** (D-17). It brings the window to the front, or hides it if it's already in front. Esc on empty input hides the window. No tray icon (user decision for 1.0, D-17). Linux: works on X11; under Wayland, global hotkeys need the desktop's own shortcut settings, so we document that. |
 | R-67 | P1 | **Undo/redo** for input edits (Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z), including programmatic ones (keypad, history clicks, recall, bit grid, paste, commit). Typing groups into one step per word (a new step at an operator, space or paren, a switch between typing and deleting, or a pause over 1 s); every other change is a step of its own. Ctrl+Z right after Enter brings the committed expression back into the input (the step stays in history). Session only, 200 steps. |
-| R-68 | P2 | Settings UI for themes, fonts, and grouping style. |
+| ~~R-68~~ | — | *Dropped (user decision for 1.0):* settings UI and light theme. Grouping style is set from the programmer panel (R-20). |
 
 ## 6. Default keyboard map (draft)
 

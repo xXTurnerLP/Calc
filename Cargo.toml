@@ -3,6 +3,8 @@ name = "calc"
 version = "0.1.0"
 edition = "2024"
 description = "A dark, keyboard-first developer calculator"
+license = "MIT"
+repository = "https://github.com/xXTurnerLP/Calc"
 
 [dependencies]
 dashu = "0.6.3"
