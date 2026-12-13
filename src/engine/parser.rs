@@ -286,6 +286,93 @@ impl Parser<'_> {
     }
 }
 
+/// The expression re-printed with the parentheses people tend to get wrong written out (R-15),
+/// or None when it has none of those. Literals keep the user's spelling, and parentheses the
+/// user wrote are kept.
+pub fn reading(e: &Expr, src: &str) -> Option<String> {
+    let mut added = false;
+    let text = show(e, src, &mut added);
+    added.then_some(text)
+}
+
+/// Operators whose relative precedence nobody misreads share a family.
+#[derive(PartialEq)]
+enum Family {
+    Arith,
+    Shift,
+    And,
+    Xor,
+    Or,
+}
+
+fn family(op: Op) -> Family {
+    match op {
+        Op::Shl | Op::Shr => Family::Shift,
+        Op::And => Family::And,
+        Op::Xor => Family::Xor,
+        Op::Or => Family::Or,
+        _ => Family::Arith,
+    }
+}
+
+/// Whether the user wrote parentheses around `e`. A parenthesised sub-expression keeps its
+/// inner kind but its span grows to cover the parentheses.
+fn wrapped(e: &Expr) -> bool {
+    match &e.kind {
+        Kind::Binary(_, a, _) | Kind::Unary(Op::Fact, a) | Kind::Unit(a, _) => {
+            e.span.start < a.span.start
+        }
+        Kind::Unary(_, x) => e.span.end > x.span.end,
+        _ => false,
+    }
+}
+
+/// Whether `child` under `parent` reads differently from what many people expect: shifts and
+/// bitwise ops mixed with arithmetic or with each other, `-2 ** 2`, and `2 ** 3 ** 2`.
+fn surprising(parent: &Kind, child: &Expr, right: bool) -> bool {
+    let Kind::Binary(c, ..) = child.kind else {
+        return false;
+    };
+    match *parent {
+        Kind::Binary(Op::Pow, ..) => c == Op::Pow && right,
+        Kind::Binary(p, ..) => family(p) != family(c),
+        Kind::Unary(Op::Sub | Op::Not, _) => c == Op::Pow,
+        _ => false,
+    }
+}
+
+fn show(e: &Expr, src: &str, added: &mut bool) -> String {
+    let mut sub = |x: &Expr, right: bool| {
+        let text = show(x, src, added);
+        if wrapped(x) {
+            format!("({text})")
+        } else if surprising(&e.kind, x, right) {
+            *added = true;
+            format!("({text})")
+        } else {
+            text
+        }
+    };
+    match &e.kind {
+        Kind::Ans => "ans".into(),
+        Kind::Unary(Op::Fact, x) => format!("{}!", sub(x, false)),
+        Kind::Unary(op, x) => format!("{}{}", op_symbol(*op), sub(x, true)),
+        Kind::Binary(op, a, b) => {
+            let a = sub(a, false);
+            format!("{a} {} {}", op_symbol(*op), sub(b, true))
+        }
+        Kind::Unit(x, u) => format!("{} {}", sub(x, false), u.name),
+        Kind::In(x, u) => format!("{} in {}", sub(x, false), u.name),
+        Kind::Assign {
+            name_span, value, ..
+        } => format!("{} = {}", &src[name_span.clone()], sub(value, false)),
+        // Leaves and calls as typed. A leaf's span already includes any parentheses.
+        Kind::Num(_) | Kind::Ident(_) | Kind::Step(_) | Kind::Call(..) => {
+            src[e.span.clone()].to_string()
+        }
+    }
+}
+
 fn describe(tok: &Tok) -> String {
     match tok {
         Tok::Num(_) => "a number".into(),
@@ -449,6 +536,80 @@ mod tests {
         assert_eq!(err("5 in MiB in KiB").span, 9..11);
         assert!(err("8b").msg.contains("bit units"));
         assert_eq!(err("(1 in KiB)").msg, "missing ')'", "'in' only at the top");
+    }
+
+    fn reads(src: &str) -> Option<String> {
+        reading(&parse_str(src).unwrap(), src)
+    }
+
+    #[test]
+    fn reading_shows_surprising_precedence() {
+        let r = |src: &str| reads(src).unwrap_or_else(|| panic!("no reading for {src}"));
+        assert_eq!(r("1 << 2 + 3"), "1 << (2 + 3)");
+        assert_eq!(r("1 + 2 << 3"), "(1 + 2) << 3");
+        assert_eq!(r("x ^ y + 1"), "x ^ (y + 1)");
+        assert_eq!(r("x & 0xFF + 1"), "x & (0xFF + 1)", "literals as typed");
+        assert_eq!(r("a | b & c"), "a | (b & c)");
+        assert_eq!(r("a & b | c"), "(a & b) | c");
+        assert_eq!(r("a ^ b & c | d"), "(a ^ (b & c)) | d");
+        assert_eq!(r("a & b << 2"), "a & (b << 2)");
+        assert_eq!(r("1 << 2 ** 3"), "1 << (2 ** 3)");
+        assert_eq!(r("x & 2 * y"), "x & (2 * y)");
+        assert_eq!(r("-2 ** 2"), "-(2 ** 2)");
+        assert_eq!(r("~x ** 2"), "~(x ** 2)");
+        assert_eq!(r("2 ** 3 ** 2"), "2 ** (3 ** 2)");
+        assert_eq!(r("1<<2+3"), "1 << (2 + 3)", "spacing is normalised");
+    }
+
+    #[test]
+    fn reading_keeps_the_rest_as_typed() {
+        let r = |src: &str| reads(src).unwrap();
+        assert_eq!(r("(1 + 2) * 3 << 1 + 1"), "((1 + 2) * 3) << (1 + 1)");
+        assert_eq!(r("(a | b) & c + 1"), "(a | b) & (c + 1)");
+        assert_eq!(r("max(1, 2) << n - 1"), "max(1, 2) << (n - 1)");
+        assert_eq!(r("#3 ^ #4 * 2"), "#3 ^ (#4 * 2)");
+        assert_eq!(r("y = 1 << k + 1"), "y = 1 << (k + 1)");
+        assert_eq!(
+            r("<< 2 + 1"),
+            "ans << (2 + 1)",
+            "leading operator chains from ans"
+        );
+        assert_eq!(r("1 << n + 1 in KiB"), "1 << (n + 1) in KiB");
+        assert_eq!(r("4KiB | 1 + 1"), "4 KiB | (1 + 1)");
+        assert_eq!(
+            r("-(2) ** 2 + (1 << 2 + 1)"),
+            "-((2) ** 2) + (1 << (2 + 1))"
+        );
+        assert_eq!(r("((1 + 2)) << 3 & 4"), "((1 + 2) << 3) & 4");
+    }
+
+    #[test]
+    fn reading_is_quiet_for_familiar_expressions() {
+        for src in [
+            "5",
+            "1 + 2 * 3",
+            "8 / 2 * 4",
+            "1 - 2 - 3",
+            "2 * 3 ** 2",
+            "(-2) ** 2",
+            "2 ** -1",
+            "-x + 1",
+            "~x & 0xFF",
+            "1 << (2 + 3)",
+            "a << b >> c",
+            "a | b | c",
+            "a & b & c",
+            "(2 ** 3) ** 2",
+            "-(2 ** 2)",
+            "-3!",
+            "2 ** 10 KiB",
+            "1 GiB / 4 KiB",
+            "sqrt(1 << 2 + 3)",
+            "x = 1 + 2",
+            "* 2",
+        ] {
+            assert_eq!(reads(src), None, "{src}");
+        }
     }
 
     #[test]

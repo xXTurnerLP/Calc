@@ -586,13 +586,13 @@ impl Evaluator<'_> {
 
     /// The bit functions (R-26). Arguments must be whole numbers.
     ///
-    /// Word functions (`rol ror popcnt clz ctz bswap bitrev`) read `x` as a word of
+    /// Word functions (`rol ror sar shr shl popcnt clz ctz bswap bitrev`) read `x` as a word of
     /// `settings.word_bits` bits, negatives as two's complement, and return the *unsigned* word
     /// (`bswap(1)` at 32 bits is 16777216 whatever the signedness: turn on wrap (R-27) to read it
     /// as signed). The counts (`popcnt clz ctz`) are plain counts; `clz(0) = ctz(0) = word size`.
     ///
     /// The others don't need a word size and work on unbounded two's complement integers, like
-    /// `~ & | >>`: `nand(0, 0) = ~0 = -1`, `sar` is `>>`, `bits(-1, 7, 4) = 15`,
+    /// `~ & | >>`: `nand(0, 0) = ~0 = -1`, `bits(-1, 7, 4) = 15`,
     /// `align_down(-5, 4) = -8`, and `next_pow2(0) = 1`.
     fn bit_function(&self, name: &str, vals: &[Value], spans: &[Range<usize>]) -> Res {
         let bits = self.settings.word_bits;
@@ -623,7 +623,29 @@ impl Evaluator<'_> {
             "ctz" => count(word(0)?.trailing_zeros().min(bits)),
             "bswap" => unsigned(word(0)?.swap_bytes() >> (64 - bits)),
             "bitrev" => unsigned(word(0)?.reverse_bits() >> (64 - bits)),
-            "sar" => self.shift(false, &vals[0], &vals[1], &spans[0], &spans[1], name),
+            // Like x86 SAR/SHR/SHL on a register of the word size.
+            "sar" | "shr" | "shl" => {
+                let w = word(0)?;
+                let n = int(1)?;
+                if n < IBig::ZERO {
+                    return Err(Error::new(
+                        "shift amount can't be negative",
+                        spans[1].clone(),
+                    ));
+                }
+                let n = u32::try_from(&n).unwrap_or(u32::MAX);
+                if name == "sar" {
+                    // Sign-extend the word to i64; shifting by 63 already gives 0 or -1.
+                    let x = ((w << (64 - bits)) as i64) >> (64 - bits);
+                    unsigned((x >> n.min(63)) as u64)
+                } else if n >= bits {
+                    unsigned(0)
+                } else if name == "shr" {
+                    unsigned(w >> n)
+                } else {
+                    unsigned(w << n)
+                }
+            }
             "nand" | "nor" | "xnor" => {
                 let (a, b) = (int(0)?, int(1)?);
                 Ok(Value::from(!match name {
@@ -713,7 +735,8 @@ fn is_builtin(name: &str) -> bool {
 fn bit_arity(name: &str) -> Option<usize> {
     match name {
         "popcnt" | "clz" | "ctz" | "bswap" | "bitrev" | "next_pow2" => Some(1),
-        "rol" | "ror" | "sar" | "nand" | "nor" | "xnor" | "align_up" | "align_down" => Some(2),
+        "rol" | "ror" | "sar" | "shr" | "shl" | "nand" | "nor" | "xnor" | "align_up"
+        | "align_down" => Some(2),
         "bits" => Some(3),
         _ => None,
     }
@@ -1015,9 +1038,79 @@ mod tests {
         assert_eq!(calc("nor(0xF0, 0x0F) & 0xFF"), "0");
         assert_eq!(calc("xnor(5, 5)"), "-1");
         assert_eq!(calc("xnor(6, 3) & 0xF"), "10");
-        assert_eq!(calc("sar(-5, 1)"), "-3", "same as >>");
-        assert_eq!(calc("sar(0x80, 4)"), "8");
-        assert!(err("sar(1, -1)").msg.contains("negative"));
+    }
+
+    #[test]
+    fn word_shifts_like_x86() {
+        assert_eq!(calc_bits("sar(0x80, 1)", 8), "192", "0xC0: sign bit copied");
+        assert_eq!(calc_bits("sar(0x7F, 1)", 8), "63");
+        assert_eq!(calc_bits("sar(-128, 7)", 8), "255");
+        assert_eq!(
+            calc_bits("sar(0x80, 8)", 8),
+            "255",
+            "past the word: all sign"
+        );
+        assert_eq!(calc_bits("sar(0x80, 1000)", 8), "255");
+        assert_eq!(calc_bits("sar(0x40, 9)", 8), "0");
+        assert_eq!(
+            calc_bits("sar(0x180, 1)", 8),
+            "192",
+            "input is cut to the word"
+        );
+        assert_eq!(
+            calc("sar(-5, 1)"),
+            "18446744073709551613",
+            "unsigned 64-bit word"
+        );
+        assert_eq!(calc_bits("shr(0x80, 1)", 8), "64", "zero-fill");
+        assert_eq!(calc_bits("shr(-1, 4)", 16), "4095");
+        assert_eq!(calc_bits("shr(0xFF, 8)", 8), "0");
+        assert_eq!(
+            calc_bits("shl(0x81, 1)", 8),
+            "2",
+            "bits shifted out are dropped"
+        );
+        assert_eq!(calc_bits("shl(1, 7)", 8), "128");
+        assert_eq!(calc_bits("shl(1, 8)", 8), "0");
+        assert_eq!(calc_bits("shl(1, 99999999999)", 64), "0");
+        for name in ["sar", "shr", "shl"] {
+            assert!(err(&format!("{name}(1, -1)")).msg.contains("negative"));
+            assert!(err(&format!("{name}(1.5, 1)")).msg.contains("whole number"));
+        }
+    }
+
+    #[test]
+    fn word_shifts_match_native() {
+        let samples = [
+            0u64,
+            1,
+            0x8000_0000_0000_0001,
+            0xDEAD_BEEF_CAFE_F00D,
+            u64::MAX,
+        ];
+        for &x in &samples {
+            for n in [0u32, 1, 7, 31, 63] {
+                let (x32, i32_) = (x as u32, x as i32);
+                assert_eq!(
+                    calc(&format!("sar({x}, {n})")),
+                    (((x as i64) >> n) as u64).to_string()
+                );
+                assert_eq!(calc(&format!("shr({x}, {n})")), (x >> n).to_string());
+                assert_eq!(calc(&format!("shl({x}, {n})")), (x << n).to_string());
+                assert_eq!(
+                    calc_bits(&format!("sar({x}, {n})"), 32),
+                    ((i32_ >> n.min(31)) as u32).to_string()
+                );
+                assert_eq!(
+                    calc_bits(&format!("shr({x}, {n})"), 32),
+                    x32.checked_shr(n).unwrap_or(0).to_string()
+                );
+                assert_eq!(
+                    calc_bits(&format!("shl({x}, {n})"), 32),
+                    x32.checked_shl(n).unwrap_or(0).to_string()
+                );
+            }
+        }
     }
 
     #[test]
