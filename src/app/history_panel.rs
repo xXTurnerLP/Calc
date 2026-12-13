@@ -109,8 +109,24 @@ impl App {
         }
     }
 
+    /// Every step, not just the search matches (R-49). There's no file dialog: the file goes
+    /// to Documents with a timestamped name, and the toast says where.
+    fn export(&mut self, ctx: &egui::Context, format: history::Export) {
+        let Some(dir) = history::export_dir() else {
+            self.toast(ctx, "Export failed: no home folder");
+            return;
+        };
+        let msg = match self.db.export(&dir, format) {
+            Ok((path, n)) => format!("Exported {n} steps to {}", path.display()),
+            Err(e) => format!("Export failed: {e}"),
+        };
+        // Longer than the usual toast: there's a path to read.
+        self.toast = Some((msg, ctx.input(|i| i.time) + 6.0));
+    }
+
     pub(super) fn history_panel(&mut self, ui: &mut egui::Ui) {
         self.poll_search();
+        let mut export = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new("History").strong());
             let count = match &self.history.matches {
@@ -131,8 +147,19 @@ impl App {
                         confirm: None,
                     });
                 }
+                ui.menu_button("Export…", |ui| {
+                    if ui.button("CSV").clicked() {
+                        export = Some(history::Export::Csv);
+                    }
+                    if ui.button("JSON").clicked() {
+                        export = Some(history::Export::Json);
+                    }
+                });
             });
         });
+        if let Some(format) = export {
+            self.export(ui.ctx(), format);
+        }
         let search = egui::TextEdit::singleline(&mut self.history.filter)
             .id(search_id())
             .hint_text("Search  (Ctrl+F)")
