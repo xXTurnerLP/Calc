@@ -31,6 +31,8 @@ pub struct Settings {
     pub word_bits: u32,
     /// Whether a word is read as signed (two's complement) or unsigned.
     pub signed: bool,
+    /// Wrap integer results to the word size and signedness, like C's `u32`/`i32` (R-27).
+    pub wrap: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             max_bits: 1 << 22, // ~1.26 million decimal digits
             word_bits: 64,
             signed: true,
+            wrap: false,
         }
     }
 }
@@ -57,7 +60,23 @@ pub fn eval(src: &str, ans: Option<&Value>, settings: &Settings) -> Result<Value
         settings,
         prec: settings.digits + GUARD_DIGITS,
     };
-    ev.eval(&expr)
+    let v = ev.eval(&expr)?;
+    Ok(if settings.wrap { wrap(v, settings) } else { v })
+}
+
+/// Wrap mode (R-27): an integer result is cut to the word and read back with its signedness.
+/// Only the final result wraps: at 32 bits unsigned, `0xFFFFFFFF * 2 / 2` is 0xFFFFFFFF, where
+/// C's `u32` would give 0x7FFFFFFF. Non-integers are left alone.
+fn wrap(v: Value, settings: &Settings) -> Value {
+    if v.to_int().is_none() {
+        return v;
+    }
+    let w = Word::new(&v, settings.word_bits, settings.signed);
+    if settings.signed {
+        Value::from(w.signed())
+    } else {
+        Value::from(IBig::from(w.unsigned()))
+    }
 }
 
 type Res = Result<Value, Error>;
@@ -982,6 +1001,70 @@ mod tests {
         assert!(err("rol(1)").msg.contains("takes 2 arguments"));
         assert!(err("bits(1, 2)").msg.contains("takes 3 arguments"));
         assert!(err("clz").msg.contains("needs (…)"));
+    }
+
+    #[test]
+    fn wrap_mode() {
+        let s = |word_bits, signed| Settings {
+            word_bits,
+            signed,
+            wrap: true,
+            ..Settings::default()
+        };
+        let u8 = s(8, false);
+        let i8 = s(8, true);
+        assert_eq!(calc_with("255 + 1", &u8), "0");
+        assert_eq!(calc_with("-1", &u8), "255");
+        assert_eq!(calc_with("127 + 1", &i8), "-128");
+        assert_eq!(calc_with("0xFF", &i8), "-1");
+        assert_eq!(
+            calc_with("0xFF + 1 - 1", &u8),
+            "255",
+            "only the final result wraps"
+        );
+        assert_eq!(calc_with("2**32 + 5", &s(32, false)), "5");
+        assert_eq!(calc_with("0xFFFFFFFF * 0xFFFFFFFF", &s(32, false)), "1");
+        assert_eq!(calc_with("2**63", &s(64, true)), "-9223372036854775808");
+        assert_eq!(calc_with("-1", &s(64, false)), u64::MAX.to_string());
+        assert_eq!(
+            calc_with("bitrev(1)", &i8),
+            "-128",
+            "word functions read as signed"
+        );
+        assert_eq!(calc_with("7/2", &u8), "3.5", "non-integers are unaffected");
+        assert_eq!(
+            calc_with("300.0 * 1", &u8),
+            "44",
+            "an integer is an integer"
+        );
+        assert_eq!(calc_with("255 + 1", &Settings { wrap: false, ..u8 }), "256");
+    }
+
+    #[test]
+    fn wrap_matches_native_u32_i32() {
+        let samples = [0u32, 1, 0x7FFF_FFFF, 0x8000_0000, 0xDEAD_BEEF, u32::MAX];
+        let (u32s, i32s) = (
+            Settings {
+                word_bits: 32,
+                signed: false,
+                wrap: true,
+                ..Settings::default()
+            },
+            Settings {
+                word_bits: 32,
+                signed: true,
+                wrap: true,
+                ..Settings::default()
+            },
+        );
+        for &a in &samples {
+            for &b in &samples {
+                let src = format!("{a} * {b} + {b}");
+                let native = a.wrapping_mul(b).wrapping_add(b);
+                assert_eq!(calc_with(&src, &u32s), native.to_string());
+                assert_eq!(calc_with(&src, &i32s), (native as i32).to_string());
+            }
+        }
     }
 
     #[test]

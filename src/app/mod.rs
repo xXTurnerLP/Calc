@@ -129,6 +129,10 @@ impl App {
         if let Some(signed) = self.check(signed).flatten() {
             self.settings.signed = signed != "0";
         }
+        let wrap = self.db.state("wrap");
+        if let Some(wrap) = self.check(wrap).flatten() {
+            self.settings.wrap = wrap != "0";
+        }
         let saved = self.saved_current();
         self.current = saved.or_else(|| {
             let last = self.db.last();

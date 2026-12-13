@@ -23,14 +23,9 @@ impl App {
     }
 
     fn word(&self) -> Word {
-        match self.panel_value() {
-            Some(v) => Word::new(v, self.settings.word_bits, self.settings.signed),
-            None => Word::new(
-                &Value::from(0),
-                self.settings.word_bits,
-                self.settings.signed,
-            ),
-        }
+        let zero = Value::from(0);
+        let v = self.panel_value().unwrap_or(&zero);
+        Word::new(v, self.settings.word_bits, self.settings.signed)
     }
 
     pub(super) fn set_word_bits(&mut self, bits: u32) {
@@ -42,6 +37,12 @@ impl App {
     pub(super) fn toggle_signed(&mut self) {
         self.settings.signed = !self.settings.signed;
         self.save_state("signed", if self.settings.signed { "1" } else { "0" });
+        self.evaluate();
+    }
+
+    fn toggle_wrap(&mut self) {
+        self.settings.wrap = !self.settings.wrap;
+        self.save_state("wrap", if self.settings.wrap { "1" } else { "0" });
         self.evaluate();
     }
 
@@ -104,6 +105,17 @@ impl App {
                 .clicked()
             {
                 self.toggle_signed();
+            }
+            let button = egui::Button::new(RichText::new("wrap").font(mono(13.0)))
+                .selected(self.settings.wrap);
+            if ui
+                .add(button)
+                .on_hover_text(
+                    "Wrap integer results to the word size and signedness, like C's u32/i32",
+                )
+                .clicked()
+            {
+                self.toggle_wrap();
             }
             let mut notes = Vec::new();
             if w.fraction_dropped {
