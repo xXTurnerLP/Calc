@@ -5,25 +5,10 @@ mod app;
 mod engine;
 mod history;
 
-use eframe::egui;
-
 fn main() -> eframe::Result {
     let (db, warning) = open_history();
-    let size = db
-        .state(app::WINDOW_SIZE_KEY)
-        .ok()
-        .flatten()
-        .and_then(|s| {
-            let (w, h) = s.split_once(',')?;
-            Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])
-        })
-        .unwrap_or([900.0, 600.0]);
-
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Calc")
-            .with_inner_size(size)
-            .with_min_inner_size([360.0, 240.0]),
+        viewport: app::viewport(&db),
         ..Default::default()
     };
     eframe::run_native(

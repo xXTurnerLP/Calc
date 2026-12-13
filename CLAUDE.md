@@ -48,6 +48,7 @@ src/
     palette.rs   Ctrl+K command palette: Command enum, fuzzy filter, run
     undo.rs      undo/redo stack for the input, coalescing typing into steps
     widgets.rs   palette + small shared drawing helpers
+    window.rs    always on top, compact mode, global show/hide hotkey
 ```
 
 - `engine` must never depend on `ui`, `egui`, or `history`. This is the one hard boundary.
