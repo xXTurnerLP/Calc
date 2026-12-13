@@ -42,12 +42,15 @@ impl App {
                 self.cycle_angle();
             }
             if let Some(c) = &self.current {
-                let text = RichText::new(format!("ans = {}", shorten(&c.full_expr)))
+                // The value is what `* 2` will use; where it came from is one hover away.
+                let value = shorten(&crate::engine::decimal(&c.value, 16));
+                let text = RichText::new(format!("ans = {value}"))
                     .font(mono(12.0))
                     .color(DIM);
-                ui.add(egui::Label::new(text).truncate()).on_hover_text(
-                    "The result new input continues from. Click a history row to change it.",
-                );
+                ui.add(egui::Label::new(text).truncate()).on_hover_text(format!(
+                    "From {}\nNew input continues from this result. Click a history row to change it.",
+                    shorten(&c.full_expr)
+                ));
             }
         });
         ui.add_space(4.0);

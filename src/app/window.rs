@@ -16,7 +16,8 @@ const MIN_SIZE: [f32; 2] = [360.0, 240.0];
 const COMPACT_SIZE: [f32; 2] = [440.0, 170.0];
 const COMPACT_MIN_SIZE: [f32; 2] = [300.0, 110.0];
 /// Monospace (Hack) glyphs: the bundled proportional font has almost no symbols.
-const ON_TOP_ICON: &str = "⊤";
+/// A word, like the keypad's "123": "⊤" read as a plain T.
+const ON_TOP_ICON: &str = "TOP";
 const COMPACT_ICON: &str = "⊟";
 const ICON_SIZE: f32 = 14.0;
 /// Shown in messages; keep in step with `Hotkey::register`.
@@ -142,7 +143,7 @@ impl App {
 
     /// Header buttons, next to the history and keypad toggles.
     pub(super) fn window_buttons(&mut self, ui: &mut egui::Ui) {
-        let on_top = egui::Button::new(RichText::new(ON_TOP_ICON).font(mono(ICON_SIZE)))
+        let on_top = egui::Button::new(RichText::new(ON_TOP_ICON).font(mono(12.0)))
             .selected(self.window.on_top);
         if ui
             .add(on_top)
@@ -222,7 +223,10 @@ impl App {
 
     /// While compact, or until the restored normal size shows up, the window size isn't saved.
     pub(super) fn may_save_window_size(&mut self, size: Vec2) -> bool {
-        if self.window.compact {
+        // Also not while a switch is pending (`apply_window` runs at the end of the frame):
+        // leaving compact would otherwise save the compact size as the normal one, then
+        // "restore" to it.
+        if self.window.compact || self.window.compact != self.window.applied_compact {
             return false;
         }
         match self.window.restoring {
