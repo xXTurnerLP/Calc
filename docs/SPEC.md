@@ -26,7 +26,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 |----|-----|-------------|
 | R-01 | P0 | **Expression input line.** The user types a full expression (`(0xFF << 4) + 12`, `sqrt(2)*pi`). The result previews live on every keystroke. |
 | R-02 | P0 | **Enter commits** the expression and its result to history as one *step*. Input is then ready for the next step. |
-| R-03 | P0 | **Chaining.** If a step starts with a binary operator (`* 2`), it applies to the previous result (`ans`). This makes keypad-style "5 + 3 = × 2 =" work naturally, and every step is recorded. |
+| R-03 | P0 | **Chaining.** If a step starts with a binary operator (`* 2`, `<< 4`, `!`), it applies to the previous result (`ans`). This makes keypad-style "5 + 3 = × 2 =" work naturally, and every step is recorded. A leading `-` is always a negative sign, never "ans minus", so typing `-5` works; use `ans - 5` to subtract. (The keypad's − button on empty input can insert `ans-`.) |
 | R-04 | P0 | **Arbitrary precision.** Integers are unbounded. Decimals use exact or high-precision arithmetic, so `0.1 + 0.2 = 0.3` and `1/3*3 = 1`. Precision for irrational results is configurable (default 64 significant digits shown, more on demand). |
 | R-05 | P0 | **Mixed-base literals:** `0x1F`, `0b1010`, `0o17`, `42`, `1e6`, and `1_000_000` (underscore separators). |
 | R-06 | P0 | **Operators:** `+ - * / % **` (power), unary `-`, bitwise `& | ^ ~ << >>`, and parentheses. Implicit multiplication (`2pi`, `3(4+1)`) is P1. `^` is XOR (D-1). |
@@ -39,6 +39,8 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-13 | P1 | **Data-size units:** `4KiB`, `1.5 GiB`, `512MB`, plus conversion with `in` (`3GiB in MiB`). |
 | R-14 | P2 | Unix timestamp ↔ date/time, and `#RRGGBB` colour preview/split. |
 | R-15 | P1 | **Show the interpretation** of ambiguous-precedence expressions, with implicit parentheses, in the preview (see D-2). |
+| R-16 | P1 | **Multi-line paste.** Pasting several lines runs each one as a step, in order. |
+| R-17 | P0 | **Results are never clipped.** Long results shrink to fit the width down to a readable size, then wrap. Huge results (>1000 chars) show the start plus the digit count; copying always gives the full value. An exact non-terminating fraction also shows the fraction itself (`= 1/3`). |
 
 ## 3. Programmer panel (always visible when there's room)
 
@@ -126,4 +128,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
   - Speed: typical ops take tens of µs, `1000!` takes 0.1 ms, and `2**1000000` takes 38 ms.
   - Rules: values stay exact (integer/rational) whenever possible and fall back to `DBig` for irrational results. We compute with guard digits and round the display, so `sin(pi)` shows `0`, not `4e-70`.
   - Some dashu functions panic on infinite input: guard them in `eval`.
+- **D-5 — `%` vs `mod`.** `%` truncates, so the sign follows the dividend, as in C/Rust (`-7 % 3 = -1`). `mod(a, b)` floors, so the sign follows the divisor, as in Python (`mod(-7, 3) = 2`). `>>` is an arithmetic shift (floor), and negative integers behave as infinite two's complement (`-1 & 0xFF = 255`).
+- **D-6 — Default angle unit is degrees**, the same as the Windows calculator. Degree and grad trig is exact at special angles (`sin 30 = 0.5`).
+- **D-7 — Number display.** Exact integers are shown in full. Everything else is rounded to `digits` significant digits (default 64), with plain notation for 1e-6 ≤ |x| < 1e21 and `1.5e-9` style outside that. The output always parses back as valid input.
 - **D-4 — GUI: `eframe`/`egui`.** It suits a custom interactive UI (bit grid, history tree, live preview), gives full control over the dark look, is plain Rust, and runs on Windows and Linux.

@@ -34,8 +34,7 @@ src/
     value.rs     number type wrapper (arbitrary precision) + int views
     format.rs    Value -> strings (dec/hex/oct/bin, grouping)
   history.rs     SQLite store: append step, page, search, prune
-  app.rs         app state + update loop (eframe::App)
-  ui/            drawing only; reads/writes app state
+  app.rs         app state + drawing (eframe::App). Split into ui/ only when it gets big.
 ```
 
 - `engine` must never depend on `ui`, `egui`, or `history`. This is the one hard boundary.
