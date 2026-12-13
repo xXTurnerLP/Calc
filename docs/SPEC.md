@@ -29,7 +29,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-03 | P0 | **Chaining.** If a step starts with a binary operator (`* 2`), it applies to the previous result (`ans`). This makes keypad-style "5 + 3 = × 2 =" work naturally, and every step is recorded. |
 | R-04 | P0 | **Arbitrary precision.** Integers are unbounded. Decimals use exact or high-precision arithmetic, so `0.1 + 0.2 = 0.3` and `1/3*3 = 1`. Precision for irrational results is configurable (default 64 significant digits shown, more on demand). |
 | R-05 | P0 | **Mixed-base literals:** `0x1F`, `0b1010`, `0o17`, `42`, `1e6`, and `1_000_000` (underscore separators). |
-| R-06 | P0 | **Operators:** `+ - * / % **` (power), unary `-`, bitwise `& | ^ ~ << >>`, and parentheses. Implicit multiplication (`2pi`, `3(4+1)`) is P1. See open question Q-1 for what `^` means. |
+| R-06 | P0 | **Operators:** `+ - * / % **` (power), unary `-`, bitwise `& | ^ ~ << >>`, and parentheses. Implicit multiplication (`2pi`, `3(4+1)`) is P1. `^` is XOR (D-1). |
 | R-07 | P0 | **Functions:** `sqrt cbrt abs floor ceil round trunc`, `sin cos tan asin acos atan atan2`, `sinh cosh tanh`, `ln log10 log2 log(x, base) exp`, `n!` / `fact`, `min max`, `gcd lcm`, `mod`. Constants: `pi e tau`. |
 | R-08 | P0 | **Angle unit** (deg/rad/grad) is shown as a toggle in the input bar and cycled with one key. It is saved with each history step. |
 | R-09 | P0 | **Errors are inline and non-destructive.** The bad token is highlighted with a short message, and input is never cleared. While the expression is incomplete (`5 + `), the last valid preview stays dimmed. |
