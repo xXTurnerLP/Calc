@@ -187,7 +187,7 @@ impl App {
 
     /// Apply an edit at the expression line's cursor (or its end, if it never had one) and
     /// put the cursor after the edit, so typing and clicking mix freely.
-    fn edit_input(
+    pub(super) fn edit_input(
         &mut self,
         ctx: &egui::Context,
         edit: impl FnOnce(&str, Range<usize>) -> (String, usize),
@@ -300,7 +300,7 @@ fn byte_at(s: &str, char_index: usize) -> usize {
 
 /// Replace the selection (char indices) with `text`. Keys ending in `(` wrap a selection instead:
 /// `2` selected, then √ gives `sqrt(2)`. Returns the new text and char cursor.
-fn insert(input: &str, sel: Range<usize>, text: &str) -> (String, usize) {
+pub(super) fn insert(input: &str, sel: Range<usize>, text: &str) -> (String, usize) {
     let (start, end) = (byte_at(input, sel.start), byte_at(input, sel.end));
     let selected = &input[start..end];
     let new = if text.ends_with('(') && !selected.is_empty() {

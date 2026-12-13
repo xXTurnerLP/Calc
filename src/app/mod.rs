@@ -4,6 +4,7 @@ mod history_panel;
 mod input;
 mod keypad;
 mod programmer;
+mod vars_panel;
 mod widgets;
 mod worker;
 
@@ -50,6 +51,8 @@ pub struct App {
     unit: Option<&'static str>,
     /// User variables, saved in the `vars` state key so they survive restarts.
     vars: HashMap<String, Value>,
+    /// The variables panel is expanded (saved as `vars_open`).
+    vars_open: bool,
     history: HistoryView,
     /// Row being shown while walking history with Up/Down (R-48).
     recall: Option<usize>,
@@ -132,6 +135,7 @@ impl App {
             assign: None,
             unit: None,
             vars: HashMap::new(),
+            vars_open: true,
             history: HistoryView::default(),
             recall: None,
             show_history: true,
@@ -191,6 +195,10 @@ impl App {
                     Some((name.to_string(), Value::from_storage(value)?))
                 })
                 .collect();
+        }
+        let vars_open = self.db.state("vars_open");
+        if let Some(open) = self.check(vars_open).flatten() {
+            self.vars_open = open != "0";
         }
         let saved = self.saved_current();
         self.current = saved.or_else(|| {
@@ -347,13 +355,7 @@ impl App {
         };
         if let Some(name) = self.assign.take() {
             self.vars.insert(name, value.clone());
-            let mut saved: Vec<_> = self
-                .vars
-                .iter()
-                .map(|(name, v)| format!("{name}={}", v.to_storage()))
-                .collect();
-            saved.sort();
-            self.save_state("vars", &saved.join("\n"));
+            self.save_vars();
         }
         self.set_current(Current {
             id: Some(id),
@@ -363,6 +365,16 @@ impl App {
         self.reload_history();
         self.recall = None;
         self.set_input(String::new());
+    }
+
+    fn save_vars(&mut self) {
+        let mut saved: Vec<_> = self
+            .vars
+            .iter()
+            .map(|(name, v)| format!("{name}={}", v.to_storage()))
+            .collect();
+        saved.sort();
+        self.save_state("vars", &saved.join("\n"));
     }
 
     fn set_current(&mut self, current: Current) {
@@ -634,6 +646,10 @@ impl eframe::App for App {
                         ui.add_space(4.0);
                         self.keypad(ui);
                     }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    self.vars_panel(ui);
                 });
         });
         self.prune_dialog(&ctx);
