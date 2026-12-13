@@ -3,6 +3,7 @@
 use super::App;
 use super::theme::*;
 use super::widgets::{mono, shorten};
+use crate::engine;
 use crate::history::{self, History, Step};
 use eframe::egui::{self, RichText, Sense, Stroke};
 use std::collections::BTreeSet;
@@ -519,6 +520,42 @@ struct RowState {
     selection: usize,
 }
 
+/// Significant digits a history row shows of a rounded result. The row is a reminder, not
+/// the full value: continuing from it or copying it uses every digit.
+const ROW_DIGITS: usize = 15;
+
+/// The result as a history row shows it. Steps written with hex literals show hex results;
+/// long rounded decimals are cut to `ROW_DIGITS` and end in "…".
+fn row_result(step: &Step) -> String {
+    let text = step.result.as_str();
+    let plain_int = !text.is_empty()
+        && text
+            .trim_start_matches('-')
+            .bytes()
+            .all(|b| b.is_ascii_digit());
+    let hex_input = step.full_expr.contains("0x") || step.full_expr.contains("0X");
+    if plain_int
+        && hex_input
+        && !text.starts_with('-')
+        && let Some(n) = engine::Value::from_storage(&step.value).and_then(|v| v.to_int())
+    {
+        return format!("0x{}", engine::group(&format!("{n:X}"), 4, '_'));
+    }
+    let plain_decimal = text.contains('.')
+        && text
+            .trim_start_matches('-')
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.');
+    let significant = text.trim_start_matches(['-', '0', '.']).len();
+    if plain_decimal
+        && significant > ROW_DIGITS + 2
+        && let Some(v) = engine::Value::from_storage(&step.value)
+    {
+        return format!("{}…", engine::decimal(&v, ROW_DIGITS));
+    }
+    shorten(text)
+}
+
 /// One history row: the full expression above, the result below. Click continues from it,
 /// double-click edits it, Ctrl/Shift+click selects, right-click shows everything else.
 fn row(ui: &mut egui::Ui, step: &Step, state: RowState) -> Option<RowAction> {
@@ -572,7 +609,7 @@ fn row(ui: &mut egui::Ui, step: &Step, state: RowState) -> Option<RowAction> {
     });
     // The note shares the result's line, so every row keeps the same height (R-44).
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let result = RichText::new(shorten(&step.result))
+        let result = RichText::new(row_result(step))
             .font(mono(VALUE))
             .color(TEXT);
         ui.add(egui::Label::new(result).truncate().selectable(false));
@@ -649,4 +686,48 @@ fn row(ui: &mut egui::Ui, step: &Step, state: RowState) -> Option<RowAction> {
         }
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Settings, eval};
+
+    fn shown(expr: &str) -> String {
+        let value = eval(expr, None, &Settings::default()).unwrap();
+        let step = Step {
+            id: 1,
+            parent: None,
+            expr: expr.into(),
+            full_expr: expr.into(),
+            result: engine::decimal(&value, 64),
+            value: value.to_storage(),
+            angle: Default::default(),
+            word_bits: 64,
+            signed: true,
+            wrap: false,
+            created_ms: 0,
+            pinned: false,
+            note: String::new(),
+        };
+        row_result(&step)
+    }
+
+    #[test]
+    fn hex_steps_show_hex() {
+        assert_eq!(shown("0x4000_0000"), "0x4000_0000");
+        assert_eq!(shown("(0xDEADBEEF >> 8) & 0xFF"), "0xBE");
+        assert_eq!(shown("align_up(0x1234, 0x1000)"), "0x2000");
+        // Negative or fractional results stay decimal.
+        assert_eq!(shown("0x10 - 0x20"), "-16");
+        assert_eq!(shown("0x10 / 3"), "5.33333333333333…");
+        assert_eq!(shown("6 * 7"), "42");
+    }
+
+    #[test]
+    fn long_decimals_are_cut() {
+        assert_eq!(shown("(1.23 - 1.05) / 1.05 * 100"), "17.1428571428571…");
+        assert_eq!(shown("1 / 8"), "0.125");
+        assert_eq!(shown("-2 / 3"), "-0.666666666666667…");
+    }
 }
