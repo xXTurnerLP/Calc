@@ -18,6 +18,10 @@ global-hotkey = "0.11"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 # Small, fast release binary. LTO + one codegen unit cost build time, not dev loops.
+[dev-dependencies]
+# Engine bit-op and round-trip properties only (N-6).
+proptest = "1"
+
 [profile.release]
 lto = true
 codegen-units = 1

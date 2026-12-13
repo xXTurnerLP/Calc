@@ -6,6 +6,8 @@ mod format;
 mod lexer;
 mod parser;
 mod paste;
+#[cfg(test)]
+mod props;
 mod time;
 mod value;
 mod word;
