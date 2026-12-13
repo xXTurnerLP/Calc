@@ -4,6 +4,7 @@ mod eval;
 mod format;
 mod lexer;
 mod parser;
+mod paste;
 mod value;
 mod word;
 
@@ -11,6 +12,7 @@ mod word;
 pub use eval::eval;
 pub use eval::{AngleUnit, Env, Settings, eval_in, step_refs};
 pub use format::decimal;
+pub use paste::normalize_paste;
 pub use value::Value;
 pub use word::{Word, group};
 

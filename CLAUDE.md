@@ -31,6 +31,7 @@ src/
     lexer.rs     text -> tokens (with spans for error highlighting)
     parser.rs    tokens -> AST (Pratt parser)
     eval.rs      AST -> Value
+    paste.rs     smart paste: pasted numbers (1,234 / 0xFFu32 / FFh) -> input text
     value.rs     number type wrapper (arbitrary precision) + int views
     format.rs    Value -> decimal display string
     word.rs      fixed-width integer views (word size, signedness) + digit grouping
