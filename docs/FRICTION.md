@@ -21,18 +21,21 @@ unfinished input survived a restart.
   instead, which then showed "unknown name 'h'". Keys typed in the same frame as Ctrl+K now go
   to the palette.
 
-### Open
+- **Repeating decimals filled history rows.** Rows now show 15 significant digits and "…";
+  continuing from a step or copying it still uses every digit.
+- **Hints showed on unrelated values.** No date for values typed in hex, octal or binary; an
+  8-digit colour needs `#` (`0x3F800000` is no longer a swatch).
+- **History showed hex work in decimal.** Steps with hex literals show non-negative integer
+  results in hex (`0x4000_0000`).
+- **Thousands commas broke pasted expressions.** `1,234,567 + 1` now pastes as `1234567 + 1`;
+  commas inside parentheses stay, so `max(1,234)` is unchanged.
+- **The f64 row wrapped.** Float rows stay on one line; a long decimal is cut short, with the
+  full value on hover.
 
-1. **Repeating decimals fill the row.** `(1.23 - 1.05) / 1.05 * 100` shows
-   `17.142857142857142857…` in history. For everyday work about 15 significant digits is
-   plenty. The exact value is still there through "show all" (R-17).
-2. **Hints show on unrelated values.** `0x3F800000` (a float pattern) also shows a 2003 date and
-   an RGB swatch. Showing a hint only when it is likely (dates in a recent range, colours only
-   for 6 or 8 hex digit literals) would cut the noise.
-3. **History shows hex work in decimal.** `base = 0x4000_0000` lists `1073741824`. A step whose
-   input uses hex literals could show its result in hex too.
-4. **Thousands separators break pasted expressions.** Smart paste rewrites a lone `1,234,567`,
-   but not `1,234,567 + 1`. A comma there is ambiguous with function arguments (`max(1,234)`),
-   so this needs a rule before code.
-5. **The f64 row wraps** onto a second line in "value" mode at the default width when the
-   decimal reading is long.
+## 2026-12-13: found while fixing
+
+- **No way to get more digits of `pi`** (reported by the user). Added a precision chip
+  (16 … 1000 digits) and *show all* for rounded results, not just huge integers.
+- **Show all stretched the input card** over the whole column. Its right-aligned row took all
+  the height below it; it was rare while only huge integers showed the link.
+- **Copy all fell off a compact window.** The digits view now leaves room for its controls.
