@@ -16,9 +16,14 @@ impl App {
     pub(super) fn input_area(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let history =
-                egui::Button::new(RichText::new("🕓").size(14.0)).selected(self.show_history);
+                egui::Button::new(RichText::new("🕓").size(14.0)).selected(self.history_shown());
             if ui.add(history).on_hover_text("History (Ctrl+H)").clicked() {
                 self.toggle_history();
+            }
+            let keypad =
+                egui::Button::new(RichText::new("123").font(mono(12.0))).selected(self.show_keypad);
+            if ui.add(keypad).on_hover_text("Keypad (Alt+K)").clicked() {
+                self.toggle_keypad();
             }
             let angle = match self.settings.angle {
                 AngleUnit::Deg => "DEG",

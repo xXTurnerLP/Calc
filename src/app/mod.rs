@@ -2,6 +2,7 @@
 
 mod history_panel;
 mod input;
+mod keypad;
 mod programmer;
 mod widgets;
 
@@ -12,6 +13,10 @@ use std::collections::HashMap;
 
 pub const WINDOW_SIZE_KEY: &str = "window_size";
 const PAGE_SIZE: usize = 64;
+/// Below this window width the history side panel would squeeze the centre under ~400 px.
+const HISTORY_SIDE_MIN_WINDOW: f32 = 720.0;
+/// The centre keeps at least this width before the keypad moves from its side panel to below.
+const CENTRE_MIN_WIDTH: f32 = 360.0;
 
 pub struct App {
     db: History,
@@ -28,7 +33,14 @@ pub struct App {
     history: HistoryView,
     /// Row being shown while walking history with Up/Down (R-48).
     recall: Option<usize>,
+    /// The user's choice for the history side panel, used whenever the window is wide enough.
     show_history: bool,
+    /// History opened by hand in a window too narrow for the side panel (shown as a bottom
+    /// panel instead). Session only: a narrow window starts uncluttered.
+    narrow_history: bool,
+    /// Whether the window is wide enough for the history side panel, as of this frame.
+    history_fits: bool,
+    show_keypad: bool,
     /// Programmer panel word size (8/16/32/64) and signedness. Views only: math is unbounded.
     word_bits: u32,
     signed: bool,
@@ -97,6 +109,9 @@ impl App {
             history: HistoryView::default(),
             recall: None,
             show_history: true,
+            narrow_history: false,
+            history_fits: true,
+            show_keypad: true,
             word_bits: 64,
             signed: true,
             bit_drag: None,
@@ -123,6 +138,10 @@ impl App {
         let shown = self.db.state("show_history");
         if let Some(shown) = self.check(shown).flatten() {
             self.show_history = shown != "0";
+        }
+        let keypad = self.db.state("show_keypad");
+        if let Some(keypad) = self.check(keypad).flatten() {
+            self.show_keypad = keypad != "0";
         }
         let bits = self.db.state("word_bits");
         if let Some(bits) = self.check(bits).flatten().and_then(|b| b.parse().ok())
@@ -323,9 +342,28 @@ impl App {
         self.evaluate();
     }
 
+    /// Ctrl+H toggles what's on screen: the remembered side panel when it fits, otherwise a
+    /// bottom panel for this session only, so a narrow window never changes the saved choice.
     fn toggle_history(&mut self) {
-        self.show_history = !self.show_history;
-        self.save_state("show_history", if self.show_history { "1" } else { "0" });
+        if self.history_fits {
+            self.show_history = !self.show_history;
+            self.save_state("show_history", if self.show_history { "1" } else { "0" });
+        } else {
+            self.narrow_history = !self.narrow_history;
+        }
+    }
+
+    fn history_shown(&self) -> bool {
+        if self.history_fits {
+            self.show_history
+        } else {
+            self.narrow_history
+        }
+    }
+
+    fn toggle_keypad(&mut self) {
+        self.show_keypad = !self.show_keypad;
+        self.save_state("show_keypad", if self.show_keypad { "1" } else { "0" });
     }
 
     fn remember_window_size(&mut self, ctx: &egui::Context) {
@@ -347,7 +385,7 @@ impl App {
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut copy_base = None;
         let mut word_bits = None;
-        let (enter, escape, alt_a, alt_s, ctrl_h, up, down) = ctx.input_mut(|i| {
+        let (enter, escape, alt_a, alt_s, alt_k, ctrl_h, up, down) = ctx.input_mut(|i| {
             for (key, base) in [
                 (Key::H, Base::Hex),
                 (Key::D, Base::Dec),
@@ -383,6 +421,7 @@ impl App {
             }
             let alt_a = alt(i, Key::A, "a");
             let alt_s = alt(i, Key::S, "s");
+            let alt_k = alt(i, Key::K, "k");
             // If Alt is still held, any text is a stray from an Alt shortcut. AltGr arrives as
             // Ctrl+Alt and must keep typing (it's how many layouts type @ { } [ ]).
             if i.modifiers.alt && !i.modifiers.ctrl {
@@ -395,6 +434,7 @@ impl App {
                 !dialog_open && i.consume_key(Modifiers::NONE, Key::Escape),
                 alt_a,
                 alt_s,
+                alt_k,
                 i.consume_key(Modifiers::COMMAND, Key::H),
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowDown),
@@ -422,6 +462,9 @@ impl App {
         if ctrl_h {
             self.toggle_history();
         }
+        if alt_k {
+            self.toggle_keypad();
+        }
         if up || down {
             self.recall(up);
         }
@@ -431,6 +474,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.history_fits = ctx.content_rect().width() >= HISTORY_SIDE_MIN_WINDOW;
+        if self.history_fits {
+            self.narrow_history = false;
+        }
         self.shortcuts(&ctx);
         self.remember_window_size(&ctx);
 
@@ -439,11 +486,36 @@ impl eframe::App for App {
                 ui.label(egui::RichText::new(warning).color(widgets::WARN));
             });
         }
-        if self.show_history {
+        // R-62: wide windows put history | centre | keypad side by side. As the window narrows,
+        // the keypad moves below the programmer panel first, then history leaves the side and
+        // only opens (Ctrl+H) as a bottom panel.
+        if self.history_fits && self.show_history {
             egui::Panel::left("history")
                 .resizable(true)
                 .default_size(320.0)
                 .min_size(200.0)
+                .show(ui, |ui| self.history_panel(ui));
+        }
+        let keypad_side = ui.available_width() >= CENTRE_MIN_WIDTH + keypad::SIDE_WIDTH;
+        if self.show_keypad && keypad_side {
+            // Fixed width: extra room goes to the centre, where the bit grid can use it.
+            egui::Panel::right("keypad")
+                .exact_size(keypad::SIDE_WIDTH)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add_space(4.0);
+                            self.keypad(ui);
+                        });
+                });
+        }
+        if !self.history_fits && self.narrow_history {
+            let height = ctx.content_rect().height();
+            egui::Panel::bottom("history-narrow")
+                .resizable(true)
+                .default_size(height * 0.45)
+                .min_size(100.0)
                 .show(ui, |ui| self.history_panel(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
@@ -455,6 +527,12 @@ impl eframe::App for App {
                     ui.separator();
                     ui.add_space(4.0);
                     self.programmer_panel(ui);
+                    if self.show_keypad && !keypad_side {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        self.keypad(ui);
+                    }
                 });
         });
         self.prune_dialog(&ctx);

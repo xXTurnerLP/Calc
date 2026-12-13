@@ -40,6 +40,7 @@ src/
     input.rs     expression line, live result, toast
     history_panel.rs  virtualised history list, row actions, prune dialog
     programmer.rs     bases, word size/signedness, bit grid
+    keypad.rs    button grid that edits the input at its cursor
     widgets.rs   palette + small shared drawing helpers
 ```
 
