@@ -22,17 +22,48 @@ pub enum Kind {
     Unary(Op, Box<Expr>),
     Binary(Op, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
+    /// `#12`: the result of history step 12.
+    Step(i64),
+    /// `name = value`. Only ever the root of the tree.
+    Assign {
+        name: String,
+        name_span: Range<usize>,
+        value: Box<Expr>,
+    },
 }
 
 pub fn parse(tokens: &[Token], src_len: usize) -> Result<Expr, Error> {
+    let first = tokens
+        .first()
+        .ok_or_else(|| Error::new("empty expression", 0..0))?;
+    if tokens.get(1).is_some_and(|t| t.tok == Tok::Assign) {
+        let Tok::Ident(name) = &first.tok else {
+            return Err(Error::new("can only assign to a name", first.span.clone()));
+        };
+        if tokens.len() == 2 {
+            return Err(Error::new("expected a value", src_len..src_len));
+        }
+        let value = parse_value(&tokens[2..], src_len)?;
+        return Ok(Expr {
+            span: first.span.start..value.span.end,
+            kind: Kind::Assign {
+                name: name.clone(),
+                name_span: first.span.clone(),
+                value: Box::new(value),
+            },
+        });
+    }
+    parse_value(tokens, src_len)
+}
+
+/// An expression without assignment. `tokens` is not empty.
+fn parse_value(tokens: &[Token], src_len: usize) -> Result<Expr, Error> {
     let mut p = Parser {
         tokens,
         pos: 0,
         src_len,
     };
-    let first = tokens
-        .first()
-        .ok_or_else(|| Error::new("empty expression", 0..0))?;
+    let first = &tokens[0];
 
     // A leading binary operator continues from the previous result. `-` and `~` stay unary
     // so typing a negative number still works.
@@ -50,6 +81,10 @@ pub fn parse(tokens: &[Token], src_len: usize) -> Result<Expr, Error> {
     match p.peek() {
         None => Ok(expr),
         Some(t) if t.tok == Tok::RParen => Err(Error::new("unmatched ')'", t.span.clone())),
+        Some(t) if t.tok == Tok::Assign => Err(Error::new(
+            "can only assign to a name, as in x = 5",
+            t.span.clone(),
+        )),
         Some(t) => Err(Error::new(
             format!("missing operator before {}", describe(&t.tok)),
             t.span.clone(),
@@ -143,6 +178,10 @@ impl Parser<'_> {
                 kind: Kind::Num(n),
                 span,
             }),
+            Tok::Step(id) => Ok(Expr {
+                kind: Kind::Step(id),
+                span,
+            }),
             Tok::Op(op @ (Op::Sub | Op::Not)) => {
                 let operand = self.expr(PREFIX_BP)?;
                 let end = operand.span.end;
@@ -207,6 +246,8 @@ fn describe(tok: &Tok) -> String {
         Tok::LParen => "'('".into(),
         Tok::RParen => "')'".into(),
         Tok::Comma => "','".into(),
+        Tok::Assign => "'='".into(),
+        Tok::Step(id) => format!("#{id}"),
     }
 }
 
@@ -250,6 +291,8 @@ mod tests {
                 let args: Vec<_> = args.iter().map(sexpr).collect();
                 format!("{f}({})", args.join(", "))
             }
+            Kind::Step(id) => format!("#{id}"),
+            Kind::Assign { name, value, .. } => format!("{name} = {}", sexpr(value)),
         }
     }
 
@@ -311,6 +354,28 @@ mod tests {
             panic!()
         };
         assert_eq!(rhs.span, 4..11);
+    }
+
+    #[test]
+    fn assignment() {
+        assert_eq!(p("x = 1 + 2"), "x = (1 + 2)");
+        assert_eq!(
+            p("y = * 2"),
+            "y = (ans * 2)",
+            "chaining works on the right side"
+        );
+        assert_eq!(p("x = #3 * 2"), "x = (#3 * 2)");
+        let e = parse_str("ab = 5").unwrap();
+        let Kind::Assign { name_span, .. } = e.kind else {
+            panic!()
+        };
+        assert_eq!(name_span, 0..2);
+        let err = |s: &str| parse_str(s).unwrap_err();
+        assert_eq!(err("x =").span, 3..3);
+        assert_eq!(err("5 = 3").msg, "can only assign to a name");
+        assert_eq!(err("x + 1 = 3").span, 6..7);
+        assert_eq!(err("x = y = 3").span, 6..7, "no chained assignment");
+        assert_eq!(err("x = (1 = 2)").msg, "missing ')'");
     }
 
     #[test]

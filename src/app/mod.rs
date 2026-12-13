@@ -25,6 +25,10 @@ pub struct App {
     /// incomplete or wrong, so the result never flickers away while typing.
     preview: Option<(Value, String)>,
     error: Option<engine::Error>,
+    /// The variable the current input assigns (`x = …`), stored on commit (R-11).
+    assign: Option<String>,
+    /// User variables, saved in the `vars` state key so they survive restarts.
+    vars: HashMap<String, Value>,
     history: HistoryView,
     /// Row being shown while walking history with Up/Down (R-48).
     recall: Option<usize>,
@@ -94,6 +98,8 @@ impl App {
             current: None,
             preview: None,
             error: None,
+            assign: None,
+            vars: HashMap::new(),
             history: HistoryView::default(),
             recall: None,
             show_history: true,
@@ -133,6 +139,16 @@ impl App {
         let signed = self.db.state("signed");
         if let Some(signed) = self.check(signed).flatten() {
             self.signed = signed != "0";
+        }
+        let vars = self.db.state("vars");
+        if let Some(vars) = self.check(vars).flatten() {
+            self.vars = vars
+                .lines()
+                .filter_map(|line| {
+                    let (name, value) = line.split_once('=')?;
+                    Some((name.to_string(), Value::from_storage(value)?))
+                })
+                .collect();
         }
         let saved = self.saved_current();
         self.current = saved.or_else(|| {
@@ -203,11 +219,27 @@ impl App {
             self.error = None;
             return;
         }
-        let ans = self.current.as_ref().map(|c| &c.value);
-        match engine::eval(&self.input, ans, &self.settings) {
-            Ok(v) => {
-                let text = engine::decimal(&v, self.settings.digits);
-                self.preview = Some((v, text));
+        let mut steps = HashMap::new();
+        for id in engine::step_refs(&self.input) {
+            let step = self.db.get(id);
+            if let Some(v) = self
+                .check(step)
+                .flatten()
+                .and_then(|s| Value::from_storage(&s.value))
+            {
+                steps.insert(id, v);
+            }
+        }
+        let env = engine::Env {
+            ans: self.current.as_ref().map(|c| &c.value),
+            vars: &self.vars,
+            steps: &steps,
+        };
+        match engine::eval_in(&self.input, &env, &self.settings) {
+            Ok(out) => {
+                let text = engine::decimal(&out.value, self.settings.digits);
+                self.preview = Some((out.value, text));
+                self.assign = out.assign;
                 self.error = None;
             }
             Err(e) => self.error = Some(e),
@@ -241,6 +273,16 @@ impl App {
             self.preview = Some((value, text));
             return;
         };
+        if let Some(name) = self.assign.take() {
+            self.vars.insert(name, value.clone());
+            let mut saved: Vec<_> = self
+                .vars
+                .iter()
+                .map(|(name, v)| format!("{name}={}", v.to_storage()))
+                .collect();
+            saved.sort();
+            self.save_state("vars", &saved.join("\n"));
+        }
         self.set_current(Current {
             id: Some(id),
             full_expr,

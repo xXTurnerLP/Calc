@@ -30,6 +30,10 @@ pub enum Tok {
     LParen,
     RParen,
     Comma,
+    /// `=` in `name = expr` (R-11).
+    Assign,
+    /// `#12`: the result of history step 12 (R-11).
+    Step(i64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +79,17 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             '(' => simple(Tok::LParen, 1),
             ')' => simple(Tok::RParen, 1),
             ',' => simple(Tok::Comma, 1),
+            '=' => simple(Tok::Assign, 1),
+            '#' => {
+                let end = scan(src, start + 1, |c| c.is_ascii_digit());
+                if end == start + 1 {
+                    return Err(Error::new("expected a step number after '#'", start..end));
+                }
+                let id = src[start + 1..end]
+                    .parse()
+                    .map_err(|_| Error::new("step number is too large", start..end))?;
+                (Tok::Step(id), end)
+            }
             _ => {
                 let end = start + c.len_utf8();
                 let msg = match c {
@@ -255,6 +270,23 @@ mod tests {
     #[test]
     fn identifiers_are_case_insensitive() {
         assert_eq!(toks("PI"), vec![Tok::Ident("pi".into())]);
+    }
+
+    #[test]
+    fn assignment_and_step_refs() {
+        assert_eq!(
+            toks("x = #12"),
+            vec![Tok::Ident("x".into()), Tok::Assign, Tok::Step(12)]
+        );
+        let t = lex("1 + #345").unwrap();
+        assert_eq!(t[2].span, 4..8);
+        assert_eq!(lex("# 1").unwrap_err().span, 0..1);
+        assert!(
+            lex("#99999999999999999999")
+                .unwrap_err()
+                .msg
+                .contains("too large")
+        );
     }
 
     #[test]

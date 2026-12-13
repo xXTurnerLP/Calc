@@ -207,8 +207,16 @@ fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option
     }
 
     let inner = rect.shrink2(egui::vec2(8.0, 4.0));
+    // The step id, so `#id` references are discoverable (R-11).
+    let id = ui
+        .painter()
+        .layout_no_wrap(format!("#{}", step.id), mono(11.0), DIM);
+    let id_width = id.size().x;
+    ui.painter()
+        .galley(inner.right_top() - egui::vec2(id_width, -2.0), id, DIM);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     child.horizontal(|ui| {
+        ui.set_max_width(inner.width() - id_width - 6.0);
         if step.pinned {
             ui.label(RichText::new("★").color(ACCENT).size(12.0));
         }
