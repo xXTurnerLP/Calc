@@ -29,6 +29,7 @@ impl App {
             if ui.add(keypad).on_hover_text("Keypad (Alt+K)").clicked() {
                 self.toggle_keypad();
             }
+            self.window_buttons(ui);
             let angle = match self.settings.angle {
                 AngleUnit::Deg => "DEG",
                 AngleUnit::Rad => "RAD",

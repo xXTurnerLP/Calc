@@ -5,7 +5,10 @@ mod input;
 mod keypad;
 mod programmer;
 mod widgets;
+mod window;
 mod worker;
+
+pub use window::viewport;
 
 use crate::engine::{self, AngleUnit, Settings, Value};
 use crate::history::{self, History, NewStep, Step};
@@ -68,6 +71,7 @@ pub struct App {
     saved_window_size: Option<egui::Vec2>,
     /// Set after replacing the input programmatically, so typing continues at the end.
     move_cursor_to_end: bool,
+    window: window::WindowState,
 }
 
 struct Current {
@@ -140,8 +144,10 @@ impl App {
             toast: None,
             saved_window_size: None,
             move_cursor_to_end: true,
+            window: window::WindowState::default(),
         };
         app.restore();
+        app.restore_window();
         app.evaluate();
         app
     }
@@ -566,6 +572,7 @@ impl eframe::App for App {
             self.narrow_history = false;
         }
         self.shortcuts(&ctx);
+        self.window_shortcuts(&ctx);
         self.remember_window_size(&ctx);
 
         if let Some(warning) = &self.db_warning {
@@ -629,5 +636,6 @@ impl eframe::App for App {
         });
         self.prune_dialog(&ctx);
         self.draw_toast(&ctx);
+        self.apply_window(&ctx);
     }
 }
