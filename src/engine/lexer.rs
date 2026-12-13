@@ -30,6 +30,75 @@ pub enum Tok {
     LParen,
     RParen,
     Comma,
+    /// `=` in `name = expr` (R-11).
+    Assign,
+    /// `#12`: the result of history step 12 (R-11).
+    Step(i64),
+    /// A data-size unit after a number (`4KiB`) or after `in` (R-13).
+    Unit(Unit),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unit {
+    pub name: &'static str,
+    pub bytes: u64,
+}
+
+/// Binary prefixes are powers of 1024, decimal (SI) ones powers of 1000. There are no bit
+/// units: `b` vs `B` is too easy to get wrong, and `0b…` is binary (SPEC D-9).
+const UNITS: [Unit; 11] = [
+    Unit {
+        name: "B",
+        bytes: 1,
+    },
+    Unit {
+        name: "KB",
+        bytes: 1000,
+    },
+    Unit {
+        name: "MB",
+        bytes: 1000u64.pow(2),
+    },
+    Unit {
+        name: "GB",
+        bytes: 1000u64.pow(3),
+    },
+    Unit {
+        name: "TB",
+        bytes: 1000u64.pow(4),
+    },
+    Unit {
+        name: "PB",
+        bytes: 1000u64.pow(5),
+    },
+    Unit {
+        name: "KiB",
+        bytes: 1 << 10,
+    },
+    Unit {
+        name: "MiB",
+        bytes: 1 << 20,
+    },
+    Unit {
+        name: "GiB",
+        bytes: 1 << 30,
+    },
+    Unit {
+        name: "TiB",
+        bytes: 1 << 40,
+    },
+    Unit {
+        name: "PiB",
+        bytes: 1 << 50,
+    },
+];
+
+/// Unit names ignore case (`kb`, `kB`, `KB` are all 1000 bytes), except that a lone byte must
+/// be a capital `B`.
+fn unit(word: &str) -> Option<Unit> {
+    UNITS
+        .into_iter()
+        .find(|u| u.name == word || (word.len() > 1 && u.name.eq_ignore_ascii_case(word)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,7 +125,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             '0'..='9' | '.' => lex_number(src, start)?,
             c if c.is_alphabetic() || c == '_' => {
                 let end = scan(src, start, |c| c.is_alphanumeric() || c == '_');
-                (Tok::Ident(src[start..end].to_lowercase()), end)
+                let word = &src[start..end];
+                match unit(word) {
+                    Some(u) => (Tok::Unit(u), end),
+                    None => (Tok::Ident(word.to_lowercase()), end),
+                }
             }
             '*' if bytes.get(i + 1) == Some(&b'*') => simple(Tok::Op(Op::Pow), 2),
             '<' if bytes.get(i + 1) == Some(&b'<') => simple(Tok::Op(Op::Shl), 2),
@@ -75,6 +148,17 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             '(' => simple(Tok::LParen, 1),
             ')' => simple(Tok::RParen, 1),
             ',' => simple(Tok::Comma, 1),
+            '=' => simple(Tok::Assign, 1),
+            '#' => {
+                let end = scan(src, start + 1, |c| c.is_ascii_digit());
+                if end == start + 1 {
+                    return Err(Error::new("expected a step number after '#'", start..end));
+                }
+                let id = src[start + 1..end]
+                    .parse()
+                    .map_err(|_| Error::new("step number is too large", start..end))?;
+                (Tok::Step(id), end)
+            }
             _ => {
                 let end = start + c.len_utf8();
                 let msg = match c {
@@ -255,6 +339,44 @@ mod tests {
     #[test]
     fn identifiers_are_case_insensitive() {
         assert_eq!(toks("PI"), vec![Tok::Ident("pi".into())]);
+    }
+
+    #[test]
+    fn assignment_and_step_refs() {
+        assert_eq!(
+            toks("x = #12"),
+            vec![Tok::Ident("x".into()), Tok::Assign, Tok::Step(12)]
+        );
+        let t = lex("1 + #345").unwrap();
+        assert_eq!(t[2].span, 4..8);
+        assert_eq!(lex("# 1").unwrap_err().span, 0..1);
+        assert!(
+            lex("#99999999999999999999")
+                .unwrap_err()
+                .msg
+                .contains("too large")
+        );
+    }
+
+    #[test]
+    fn units() {
+        let unit_of = |src: &str| match toks(src).last() {
+            Some(Tok::Unit(u)) => Some((u.name, u.bytes)),
+            _ => None,
+        };
+        assert_eq!(unit_of("4KiB"), Some(("KiB", 1024)));
+        assert_eq!(unit_of("1.5 GiB"), Some(("GiB", 1 << 30)));
+        assert_eq!(unit_of("2 gib"), Some(("GiB", 1 << 30)));
+        assert_eq!(unit_of("512MB"), Some(("MB", 512_000_000 / 512)));
+        assert_eq!(unit_of("1 kb"), Some(("KB", 1000)));
+        assert_eq!(unit_of("1 kB"), Some(("KB", 1000)));
+        assert_eq!(unit_of("100B"), Some(("B", 1)));
+        assert_eq!(unit_of("100b"), None, "no bit units");
+        assert_eq!(unit_of("0xB"), None, "hex digit, not a unit");
+        assert_eq!(
+            toks("1 kibi"),
+            vec![Tok::Num(rat(1, 1)), Tok::Ident("kibi".into())]
+        );
     }
 
     #[test]

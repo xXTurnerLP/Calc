@@ -4,11 +4,15 @@ mod eval;
 mod format;
 mod lexer;
 mod parser;
+mod paste;
 mod value;
 mod word;
 
-pub use eval::{AngleUnit, Settings, eval};
+#[cfg(test)]
+pub use eval::eval;
+pub use eval::{AngleUnit, Env, Settings, eval_in, step_refs};
 pub use format::decimal;
+pub use paste::normalize_paste;
 pub use value::Value;
 pub use word::{Word, group};
 
@@ -24,11 +28,21 @@ pub fn expand_ans(src: &str, prev: &str) -> Option<String> {
     if uses.is_empty() {
         return None;
     }
-    let prev = prev.trim();
-    let atomic = lexer::lex(prev)
+    let mut prev = prev.trim();
+    let mut parsed = lexer::lex(prev)
         .ok()
-        .and_then(|t| parser::parse(&t, prev.len()).ok())
-        .is_some_and(|e| matches!(e.kind, Kind::Num(_) | Kind::Ident(_) | Kind::Call(..)));
+        .and_then(|t| parser::parse(&t, prev.len()).ok());
+    // After `x = 5 + 3`, the previous result is `5 + 3`.
+    if let Some(Kind::Assign { value, .. }) = parsed.as_ref().map(|e| &e.kind) {
+        prev = &prev[value.span.clone()];
+        parsed = Some(*value.clone());
+    }
+    let atomic = parsed.is_some_and(|e| {
+        matches!(
+            e.kind,
+            Kind::Num(_) | Kind::Ident(_) | Kind::Call(..) | Kind::Step(_)
+        )
+    });
     let prev = if atomic {
         prev.to_string()
     } else {
@@ -51,8 +65,9 @@ fn collect_ans(e: &Expr, out: &mut Vec<(Range<usize>, bool)>) {
     match &e.kind {
         Kind::Ans => out.push((e.span.clone(), true)),
         Kind::Ident(name) if name == "ans" => out.push((e.span.clone(), false)),
-        Kind::Num(_) | Kind::Ident(_) => {}
-        Kind::Unary(_, x) => collect_ans(x, out),
+        Kind::Num(_) | Kind::Ident(_) | Kind::Step(_) => {}
+        Kind::Assign { value, .. } => collect_ans(value, out),
+        Kind::Unary(_, x) | Kind::Unit(x, _) | Kind::In(x, _) => collect_ans(x, out),
         Kind::Binary(_, a, b) => {
             collect_ans(a, out);
             collect_ans(b, out);
@@ -97,5 +112,25 @@ mod tests {
         assert_eq!(expand_ans("2 + 2", "5"), None);
         assert_eq!(expand_ans("-1", "5"), None, "leading minus is a sign");
         assert_eq!(expand_ans("* (", "5"), None, "invalid input");
+    }
+
+    #[test]
+    fn expand_ans_with_assignments() {
+        assert_eq!(
+            expand_ans("x = * 2", "5 + 3").as_deref(),
+            Some("x = (5 + 3) * 2")
+        );
+        assert_eq!(
+            expand_ans("* 2", "x = 5 + 3").as_deref(),
+            Some("(5 + 3) * 2")
+        );
+        assert_eq!(expand_ans("* 2", "x = 5").as_deref(), Some("5 * 2"));
+        assert_eq!(expand_ans("ans + 1", "#12").as_deref(), Some("#12 + 1"));
+        assert_eq!(expand_ans("x = 1", "5"), None);
+        assert_eq!(
+            expand_ans("in MiB", "2 GiB + 1").as_deref(),
+            Some("(2 GiB + 1) in MiB")
+        );
+        assert_eq!(expand_ans("ans KiB", "4").as_deref(), Some("4 KiB"));
     }
 }

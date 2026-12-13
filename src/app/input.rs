@@ -1,8 +1,12 @@
 //! The expression input line, the live result, and the toast.
 
 use super::App;
+use std::time::Duration;
+
+/// How long a pasted line may take before the rest of a multi-line paste is dropped.
+const PASTED_LINE_WAIT: Duration = Duration::from_secs(2);
 use super::widgets::{ACCENT, DIM, ERROR, fit_number, fraction, mono, shorten};
-use crate::engine::AngleUnit;
+use crate::engine::{self, AngleUnit};
 use eframe::egui::{
     self, Align2, RichText, Stroke, TextFormat,
     text::{CCursor, CCursorRange, LayoutJob},
@@ -53,6 +57,7 @@ impl App {
             ui.fonts_mut(|f| f.layout_job(highlight(buf.as_str(), err_span.as_ref(), ui)))
         };
         let id = egui::Id::unique("expression-input");
+        self.smart_paste(ui.ctx(), id);
         let edit = egui::TextEdit::singleline(&mut self.input)
             .id(id)
             .hint_text("Type an expression…  (* 2 continues from ans)")
@@ -116,6 +121,73 @@ impl App {
         } else if let Some(e) = &self.error {
             ui.label(RichText::new(&e.msg).color(ERROR));
         }
+    }
+
+    /// Rewrite a number pasted into the input the way the engine reads it (R-12), and run a
+    /// paste of several lines as one step per line (R-16).
+    fn smart_paste(&mut self, ctx: &egui::Context, id: egui::Id) {
+        if !ctx.memory(|m| m.has_focus(id)) {
+            return;
+        }
+        let mut lines = Vec::new();
+        let mut note = None;
+        ctx.input_mut(|i| {
+            i.events.retain_mut(|e| {
+                let egui::Event::Paste(text) = e else {
+                    return true;
+                };
+                let non_empty = text.lines().map(str::trim).filter(|l| !l.is_empty());
+                if non_empty.clone().count() > 1 {
+                    lines = non_empty.map(String::from).collect();
+                    return false;
+                }
+                let (normal, changed) = engine::normalize_paste(text);
+                if let Some(changed) = changed {
+                    note = Some(format!("Pasted {normal} ({changed})"));
+                    *text = normal;
+                }
+                true
+            });
+        });
+        if let Some(note) = note {
+            self.toast(ctx, note);
+        }
+        if lines.is_empty() {
+            return;
+        }
+        if !self.input.trim().is_empty() {
+            self.toast(ctx, "Clear the input to run several pasted lines as steps");
+            return;
+        }
+        let total = lines.len();
+        for (done, line) in lines.into_iter().enumerate() {
+            self.set_input(engine::normalize_paste(&line).0);
+            // Evaluation runs on the worker: each line needs its own result before the next.
+            self.take_result(PASTED_LINE_WAIT);
+            if self.evaluating {
+                // Still computing: it commits when ready, and the lines after it are dropped.
+                self.commit();
+                self.toast(
+                    ctx,
+                    format!(
+                        "Ran {done} of {total} lines: line {} is still computing",
+                        done + 1
+                    ),
+                );
+                return;
+            }
+            self.commit();
+            // A line that fails stays in the input, with its error shown.
+            if !self.input.is_empty() {
+                self.move_cursor_to_end = true;
+                self.toast(
+                    ctx,
+                    format!("Ran {done} of {total} lines: stopped at an error"),
+                );
+                return;
+            }
+        }
+        self.toast(ctx, format!("Ran {total} lines as steps"));
     }
 
     pub(super) fn draw_toast(&mut self, ctx: &egui::Context) {

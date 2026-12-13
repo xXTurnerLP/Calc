@@ -1,7 +1,7 @@
 //! AST -> Value.
 
 use super::Error;
-use super::lexer::{Op, lex};
+use super::lexer::{Op, Tok, lex};
 use super::parser::{Expr, Kind, op_symbol, parse};
 use super::value::Value;
 use dashu::base::{Abs, BitTest, CubicRoot, Gcd, SquareRoot, UnsignedAbs};
@@ -9,6 +9,7 @@ use dashu::float::round::mode::HalfAway;
 use dashu::float::{Context, DBig, FpResult};
 use dashu::integer::{IBig, UBig};
 use dashu::rational::RBig;
+use std::collections::HashMap;
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -41,22 +42,74 @@ impl Default for Settings {
 /// Extra digits computed beyond what's displayed, so rounding noise never shows.
 const GUARD_DIGITS: usize = 10;
 
-/// Evaluate `src`. `ans` is the previous result, used by `ans` and leading-operator chaining.
+/// What an expression can refer to besides built-in names (R-11).
+pub struct Env<'a> {
+    /// The previous result, used by `ans` and leading-operator chaining.
+    pub ans: Option<&'a Value>,
+    pub vars: &'a HashMap<String, Value>,
+    /// Results of the history steps the input refers to as `#id` (see `step_refs`).
+    pub steps: &'a HashMap<i64, Value>,
+}
+
+/// A successful evaluation. `assign` is the variable name for `name = expr`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub value: Value,
+    pub assign: Option<String>,
+}
+
+/// Evaluate `src` with no variables or history steps. `ans` is the previous result.
+#[cfg(test)]
 pub fn eval(src: &str, ans: Option<&Value>, settings: &Settings) -> Result<Value, Error> {
+    let none = (HashMap::new(), HashMap::new());
+    let env = Env {
+        ans,
+        vars: &none.0,
+        steps: &none.1,
+    };
+    eval_in(src, &env, settings).map(|o| o.value)
+}
+
+pub fn eval_in(src: &str, env: &Env, settings: &Settings) -> Result<Outcome, Error> {
     let tokens = lex(src)?;
     let expr = parse(&tokens, src.len())?;
     let ev = Evaluator {
-        ans,
+        env,
         settings,
         prec: settings.digits + GUARD_DIGITS,
     };
-    ev.eval(&expr)
+    let assign = match &expr.kind {
+        Kind::Assign {
+            name, name_span, ..
+        } if is_builtin(name) => {
+            return Err(Error::new(
+                format!("'{name}' is a built-in name, pick another"),
+                name_span.clone(),
+            ));
+        }
+        Kind::Assign { name, .. } => Some(name.clone()),
+        _ => None,
+    };
+    let value = ev.eval(&expr)?;
+    Ok(Outcome { value, assign })
+}
+
+/// The history step ids `src` refers to as `#id`, so the caller can look them up for `Env`.
+pub fn step_refs(src: &str) -> Vec<i64> {
+    let tokens = lex(src).unwrap_or_default();
+    tokens
+        .into_iter()
+        .filter_map(|t| match t.tok {
+            Tok::Step(id) => Some(id),
+            _ => None,
+        })
+        .collect()
 }
 
 type Res = Result<Value, Error>;
 
 struct Evaluator<'a> {
-    ans: Option<&'a Value>,
+    env: &'a Env<'a>,
     settings: &'a Settings,
     /// Working precision in significant decimal digits.
     prec: usize,
@@ -77,11 +130,27 @@ impl Evaluator<'_> {
                 self.binary(*op, va, vb, &a.span, &b.span)
             }
             Kind::Call(name, args) => self.call(name, args, &e.span),
+            Kind::Step(id) => self
+                .env
+                .steps
+                .get(id)
+                .cloned()
+                .ok_or_else(|| Error::new(format!("no step #{id}"), e.span.clone())),
+            Kind::Assign { value, .. } => self.eval(value),
+            Kind::Unit(x, unit) => {
+                let bytes = Value::from(unit.bytes as i64);
+                self.binary(Op::Mul, self.eval(x)?, bytes, &x.span, &e.span)
+            }
+            Kind::In(x, unit) => {
+                let bytes = Value::from(unit.bytes as i64);
+                self.binary(Op::Div, self.eval(x)?, bytes, &x.span, &e.span)
+            }
         }
     }
 
     fn ans(&self, span: &Range<usize>) -> Res {
-        self.ans
+        self.env
+            .ans
             .cloned()
             .ok_or_else(|| Error::new("no previous result to continue from", span.clone()))
     }
@@ -93,6 +162,7 @@ impl Evaluator<'_> {
             "e" => Ok(Value::Approx(DBig::e(self.prec))),
             "ans" => self.ans(span),
             _ if is_function(name) => Err(Error::new(format!("{name} needs (…)"), span.clone())),
+            _ if self.env.vars.contains_key(name) => Ok(self.env.vars[name].clone()),
             _ => Err(Error::new(format!("unknown name '{name}'"), span.clone())),
         }
     }
@@ -486,6 +556,11 @@ impl Evaluator<'_> {
     }
 }
 
+/// Names a variable can't take: constants, `ans`, `in` and functions. (Units are not names.)
+fn is_builtin(name: &str) -> bool {
+    matches!(name, "pi" | "π" | "tau" | "τ" | "e" | "ans" | "in") || is_function(name)
+}
+
 fn is_function(name: &str) -> bool {
     matches!(
         name,
@@ -774,5 +849,114 @@ mod tests {
         );
         let e = eval("* 2", None, &s).unwrap_err();
         assert_eq!(e.span, 0..1);
+    }
+
+    fn eval_env(src: &str, vars: &HashMap<String, Value>) -> Result<Outcome, Error> {
+        let steps = HashMap::from([(12, Value::from(100))]);
+        let ans = Value::from(7);
+        let env = Env {
+            ans: Some(&ans),
+            vars,
+            steps: &steps,
+        };
+        eval_in(src, &env, &Settings::default())
+    }
+
+    #[test]
+    fn assignment_returns_the_value_and_name() {
+        let vars = HashMap::new();
+        let o = eval_env("x = 2 + 3", &vars).unwrap();
+        assert_eq!(o.value, Value::from(5));
+        assert_eq!(o.assign.as_deref(), Some("x"));
+        let o = eval_env("Speed = * 2", &vars).unwrap();
+        assert_eq!(o.value, Value::from(14), "chains from ans");
+        assert_eq!(
+            o.assign.as_deref(),
+            Some("speed"),
+            "names are case-insensitive"
+        );
+        assert_eq!(eval_env("2 + 3", &vars).unwrap().assign, None);
+        assert_eq!(
+            eval("x = 4", None, &Settings::default()),
+            Ok(Value::from(4))
+        );
+    }
+
+    #[test]
+    fn variables_are_usable() {
+        let vars = HashMap::from([("x".to_string(), Value::from(5))]);
+        assert_eq!(eval_env("x * 2", &vars).unwrap().value, Value::from(10));
+        assert_eq!(eval_env("X ** 2", &vars).unwrap().value, Value::from(25));
+        let o = eval_env("x = x + 1", &vars).unwrap();
+        assert_eq!((o.value, o.assign.as_deref()), (Value::from(6), Some("x")));
+        let e = eval_env("y + 1", &vars).unwrap_err();
+        assert_eq!((e.msg.as_str(), e.span), ("unknown name 'y'", 0..1));
+    }
+
+    #[test]
+    fn builtin_names_cant_be_assigned() {
+        let vars = HashMap::new();
+        for name in ["pi", "e", "tau", "ans", "sqrt", "max", "mod"] {
+            let e = eval_env(&format!("{name} = 1"), &vars).unwrap_err();
+            assert!(e.msg.contains("built-in"), "{name}: {}", e.msg);
+            assert_eq!(e.span, 0..name.len());
+        }
+        assert!(
+            eval_env("PI = 3", &vars)
+                .unwrap_err()
+                .msg
+                .contains("built-in")
+        );
+        assert_eq!(eval_env("pi = 1/0", &vars).unwrap_err().span, 0..2);
+    }
+
+    #[test]
+    fn data_size_units() {
+        assert_eq!(calc("4KiB"), "4096");
+        assert_eq!(calc("1.5 GiB"), "1610612736");
+        assert_eq!(calc("512MB"), "512000000");
+        assert_eq!(calc("2TB"), "2000000000000");
+        assert_eq!(calc("100B"), "100");
+        assert_eq!(calc("1 kb"), "1000");
+        assert_eq!(calc("1 PiB"), "1125899906842624");
+        assert_eq!(calc("3GiB in MiB"), "3072");
+        assert_eq!(calc("1536 in KiB"), "1.5", "plain numbers are bytes");
+        assert_eq!(
+            calc("1 GB in GiB"),
+            "0.931322574615478515625",
+            "stays exact"
+        );
+        assert_eq!(calc("1 GiB / 4 KiB"), "262144");
+        assert_eq!(calc("1 GiB + 512 MiB in MiB"), "1536");
+        assert_eq!(calc("2 ** 10 KiB"), "1048576");
+        assert_eq!(calc("-1 KiB"), "-1024");
+        assert_eq!(calc("0x10 KiB"), "16384");
+        assert_eq!(calc("pi KB"), calc("pi * 1000"));
+        let s = Settings::default();
+        let ans = Value::from(1 << 20);
+        let v = eval("in KiB", Some(&ans), &s).unwrap();
+        assert_eq!(v, Value::from(1024), "'in' chains from ans");
+        let vars = HashMap::new();
+        let o = eval_env("x = 2 GiB in MiB", &vars).unwrap();
+        assert_eq!(
+            (o.value, o.assign.as_deref()),
+            (Value::from(2048), Some("x"))
+        );
+        assert!(
+            eval_env("in = 3", &vars)
+                .unwrap_err()
+                .msg
+                .contains("built-in")
+        );
+    }
+
+    #[test]
+    fn step_references() {
+        let vars = HashMap::new();
+        assert_eq!(eval_env("#12 + 1", &vars).unwrap().value, Value::from(101));
+        let e = eval_env("1 + #13", &vars).unwrap_err();
+        assert_eq!((e.msg.as_str(), e.span), ("no step #13", 4..7));
+        assert_eq!(step_refs("#1 + #22 * x"), vec![1, 22]);
+        assert_eq!(step_refs("1 + $"), Vec::<i64>::new());
     }
 }

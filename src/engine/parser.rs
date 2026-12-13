@@ -2,7 +2,7 @@
 //! `|` < `^` < `&` < `<< >>` < `+ -` < `* / %` < unary `- ~` < `**` < postfix `!`
 
 use super::Error;
-use super::lexer::{Op, Tok, Token};
+use super::lexer::{Op, Tok, Token, Unit};
 use dashu::rational::RBig;
 use std::ops::Range;
 
@@ -22,34 +22,97 @@ pub enum Kind {
     Unary(Op, Box<Expr>),
     Binary(Op, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
+    /// `#12`: the result of history step 12.
+    Step(i64),
+    /// `4 KiB`: a number of bytes.
+    Unit(Box<Expr>, Unit),
+    /// `x in MiB`: bytes as a number of that unit. Only at the top.
+    In(Box<Expr>, Unit),
+    /// `name = value`. Only ever the root of the tree.
+    Assign {
+        name: String,
+        name_span: Range<usize>,
+        value: Box<Expr>,
+    },
 }
 
 pub fn parse(tokens: &[Token], src_len: usize) -> Result<Expr, Error> {
+    let first = tokens
+        .first()
+        .ok_or_else(|| Error::new("empty expression", 0..0))?;
+    if tokens.get(1).is_some_and(|t| t.tok == Tok::Assign) {
+        let Tok::Ident(name) = &first.tok else {
+            return Err(Error::new("can only assign to a name", first.span.clone()));
+        };
+        if tokens.len() == 2 {
+            return Err(Error::new("expected a value", src_len..src_len));
+        }
+        let value = parse_value(&tokens[2..], src_len)?;
+        return Ok(Expr {
+            span: first.span.start..value.span.end,
+            kind: Kind::Assign {
+                name: name.clone(),
+                name_span: first.span.clone(),
+                value: Box::new(value),
+            },
+        });
+    }
+    parse_value(tokens, src_len)
+}
+
+/// An expression without assignment. `tokens` is not empty.
+fn parse_value(tokens: &[Token], src_len: usize) -> Result<Expr, Error> {
     let mut p = Parser {
         tokens,
         pos: 0,
         src_len,
     };
-    let first = tokens
-        .first()
-        .ok_or_else(|| Error::new("empty expression", 0..0))?;
+    let first = &tokens[0];
+    let ans = Expr {
+        kind: Kind::Ans,
+        span: first.span.clone(),
+    };
 
-    // A leading binary operator continues from the previous result. `-` and `~` stay unary
-    // so typing a negative number still works.
-    let expr = match &first.tok {
+    // A leading binary operator (or `in`) continues from the previous result. `-` and `~`
+    // stay unary so typing a negative number still works.
+    let mut expr = match &first.tok {
         Tok::Op(op) if infix_bp(*op).is_some() && !matches!(op, Op::Sub) => {
-            let ans = Expr {
-                kind: Kind::Ans,
-                span: first.span.clone(),
-            };
             p.continue_expr(ans, 0)?
         }
+        Tok::Ident(w) if w == "in" => ans,
         _ => p.expr(0)?,
     };
+
+    if let Some(t) = p
+        .peek()
+        .filter(|t| matches!(&t.tok, Tok::Ident(w) if w == "in"))
+    {
+        let in_span = t.span.clone();
+        p.pos += 1;
+        let Some(Token {
+            tok: Tok::Unit(unit),
+            span,
+        }) = p.next()
+        else {
+            return Err(Error::new("expected a unit after 'in', like MiB", in_span));
+        };
+        expr = Expr {
+            span: expr.span.start..span.end,
+            kind: Kind::In(Box::new(expr), *unit),
+        };
+    }
 
     match p.peek() {
         None => Ok(expr),
         Some(t) if t.tok == Tok::RParen => Err(Error::new("unmatched ')'", t.span.clone())),
+        Some(t) if t.tok == Tok::Ident("b".into()) => Err(Error::new(
+            "bit units aren't supported: bytes are 'B'",
+            t.span.clone(),
+        )),
+        Some(t) if t.tok == Tok::Assign => Err(Error::new(
+            "can only assign to a name, as in x = 5",
+            t.span.clone(),
+        )),
         Some(t) => Err(Error::new(
             format!("missing operator before {}", describe(&t.tok)),
             t.span.clone(),
@@ -73,6 +136,8 @@ fn infix_bp(op: Op) -> Option<(u8, u8)> {
 }
 
 const PREFIX_BP: u8 = 13;
+/// Between unary minus and `**`: `2**10 KiB` is 1 MiB, `1 GiB / 4 KiB` counts 4 KiB pages.
+const UNIT_BP: u8 = 14;
 
 struct Parser<'a> {
     tokens: &'a [Token],
@@ -101,10 +166,28 @@ impl Parser<'_> {
     }
 
     fn continue_expr(&mut self, mut lhs: Expr, min_bp: u8) -> Result<Expr, Error> {
-        while let Some(Token {
-            tok: Tok::Op(op), ..
-        }) = self.peek()
-        {
+        loop {
+            let op = match self.peek() {
+                Some(Token {
+                    tok: Tok::Op(op), ..
+                }) => op,
+                Some(Token {
+                    tok: Tok::Unit(unit),
+                    span,
+                }) if UNIT_BP >= min_bp => {
+                    if matches!(lhs.kind, Kind::Unit(..)) {
+                        return Err(Error::new("a value can only have one unit", span.clone()));
+                    }
+                    let (unit, end) = (*unit, span.end);
+                    self.pos += 1;
+                    lhs = Expr {
+                        span: lhs.span.start..end,
+                        kind: Kind::Unit(Box::new(lhs), unit),
+                    };
+                    continue;
+                }
+                _ => break,
+            };
             let op = *op;
             let Some((lbp, rbp)) = infix_bp(op) else {
                 break;
@@ -141,6 +224,10 @@ impl Parser<'_> {
         match t.tok.clone() {
             Tok::Num(n) => Ok(Expr {
                 kind: Kind::Num(n),
+                span,
+            }),
+            Tok::Step(id) => Ok(Expr {
+                kind: Kind::Step(id),
                 span,
             }),
             Tok::Op(op @ (Op::Sub | Op::Not)) => {
@@ -207,6 +294,9 @@ fn describe(tok: &Tok) -> String {
         Tok::LParen => "'('".into(),
         Tok::RParen => "')'".into(),
         Tok::Comma => "','".into(),
+        Tok::Assign => "'='".into(),
+        Tok::Step(id) => format!("#{id}"),
+        Tok::Unit(u) => format!("'{}'", u.name),
     }
 }
 
@@ -250,6 +340,10 @@ mod tests {
                 let args: Vec<_> = args.iter().map(sexpr).collect();
                 format!("{f}({})", args.join(", "))
             }
+            Kind::Step(id) => format!("#{id}"),
+            Kind::Unit(x, u) => format!("({} {})", sexpr(x), u.name),
+            Kind::In(x, u) => format!("({} in {})", sexpr(x), u.name),
+            Kind::Assign { name, value, .. } => format!("{name} = {}", sexpr(value)),
         }
     }
 
@@ -311,6 +405,50 @@ mod tests {
             panic!()
         };
         assert_eq!(rhs.span, 4..11);
+    }
+
+    #[test]
+    fn assignment() {
+        assert_eq!(p("x = 1 + 2"), "x = (1 + 2)");
+        assert_eq!(
+            p("y = * 2"),
+            "y = (ans * 2)",
+            "chaining works on the right side"
+        );
+        assert_eq!(p("x = #3 * 2"), "x = (#3 * 2)");
+        let e = parse_str("ab = 5").unwrap();
+        let Kind::Assign { name_span, .. } = e.kind else {
+            panic!()
+        };
+        assert_eq!(name_span, 0..2);
+        let err = |s: &str| parse_str(s).unwrap_err();
+        assert_eq!(err("x =").span, 3..3);
+        assert_eq!(err("5 = 3").msg, "can only assign to a name");
+        assert_eq!(err("x + 1 = 3").span, 6..7);
+        assert_eq!(err("x = y = 3").span, 6..7, "no chained assignment");
+        assert_eq!(err("x = (1 = 2)").msg, "missing ')'");
+    }
+
+    #[test]
+    fn units() {
+        assert_eq!(p("4KiB"), "(4 KiB)");
+        assert_eq!(p("1 GiB / 4 KiB"), "((1 GiB) / (4 KiB))");
+        assert_eq!(p("2 ** 10 KiB"), "((2 ** 10) KiB)");
+        assert_eq!(p("-1 KiB"), "(-(1 KiB))");
+        assert_eq!(p("1 GiB + 512 MiB"), "((1 GiB) + (512 MiB))");
+        assert_eq!(p("(1 + 2) MB"), "((1 + 2) MB)");
+        assert_eq!(p("3GiB in MiB"), "((3 GiB) in MiB)");
+        assert_eq!(p("1 + 2 in KB"), "((1 + 2) in KB)");
+        assert_eq!(p("in MiB"), "(ans in MiB)");
+        assert_eq!(p("x = 3 GiB in MiB"), "x = ((3 GiB) in MiB)");
+        let err = |s: &str| parse_str(s).unwrap_err();
+        assert_eq!(err("1 KiB MiB").span, 6..9);
+        assert_eq!(err("KiB").msg, "expected a value, found 'KiB'");
+        assert_eq!(err("5 in").span, 2..4);
+        assert_eq!(err("5 in x").msg, "expected a unit after 'in', like MiB");
+        assert_eq!(err("5 in MiB in KiB").span, 9..11);
+        assert!(err("8b").msg.contains("bit units"));
+        assert_eq!(err("(1 in KiB)").msg, "missing ')'", "'in' only at the top");
     }
 
     #[test]

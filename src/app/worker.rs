@@ -2,22 +2,33 @@
 //! freezes the window (R-10). It always works on the newest request and skips older ones.
 
 use crate::engine::{self, Settings, Value};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-/// The value and its decimal text, or why the input can't be evaluated.
-pub type Outcome = Result<(Value, String), engine::Error>;
+/// A finished evaluation: the value, its decimal text, and the variable it assigns (R-11).
+pub struct Done {
+    pub value: Value,
+    pub text: String,
+    pub assign: Option<String>,
+}
 
-struct Request {
-    generation: u64,
-    input: String,
-    ans: Option<Value>,
-    settings: Settings,
+/// The result, or why the input can't be evaluated.
+pub type Outcome = Result<Done, engine::Error>;
+
+/// Everything an evaluation needs, owned so it can move to the worker thread.
+pub struct Request {
+    pub input: String,
+    pub ans: Option<Value>,
+    pub vars: HashMap<String, Value>,
+    /// Results of the `#id` steps the input refers to.
+    pub steps: HashMap<i64, Value>,
+    pub settings: Settings,
 }
 
 pub struct Worker {
-    requests: Sender<Request>,
+    requests: Sender<(u64, Request)>,
     replies: Receiver<(u64, Outcome)>,
     /// Generation of the newest request. Replies for any other are stale and dropped.
     generation: u64,
@@ -31,8 +42,8 @@ impl Worker {
         std::thread::Builder::new()
             .name("eval".into())
             .spawn(move || {
-                while let Some(req) = latest(&inbox) {
-                    if outbox.send((req.generation, evaluate(&req))).is_err() {
+                while let Some((generation, req)) = latest(&inbox) {
+                    if outbox.send((generation, evaluate(&req))).is_err() {
                         break;
                     }
                     notify();
@@ -47,15 +58,10 @@ impl Worker {
     }
 
     /// Evaluate `input`, superseding any earlier request.
-    pub fn request(&mut self, input: &str, ans: Option<&Value>, settings: &Settings) {
+    pub fn request(&mut self, req: Request) {
         self.generation += 1;
         // The thread only stops once `self` is dropped, so this can't fail.
-        let _ = self.requests.send(Request {
-            generation: self.generation,
-            input: input.to_string(),
-            ans: ans.cloned(),
-            settings: settings.clone(),
-        });
+        let _ = self.requests.send((self.generation, req));
     }
 
     /// Supersede any outstanding request without starting a new one.
@@ -78,7 +84,7 @@ impl Worker {
 }
 
 /// Block for a request, then skip ahead to the newest one queued. None once the UI is gone.
-fn latest(inbox: &Receiver<Request>) -> Option<Request> {
+fn latest(inbox: &Receiver<(u64, Request)>) -> Option<(u64, Request)> {
     let mut req = inbox.recv().ok()?;
     while let Ok(newer) = inbox.try_recv() {
         req = newer;
@@ -89,9 +95,18 @@ fn latest(inbox: &Receiver<Request>) -> Option<Request> {
 fn evaluate(req: &Request) -> Outcome {
     // An engine bug must not kill the thread: every later result would hang forever.
     catch_unwind(AssertUnwindSafe(|| {
-        let v = engine::eval(&req.input, req.ans.as_ref(), &req.settings)?;
-        let text = engine::decimal(&v, req.settings.digits);
-        Ok((v, text))
+        let env = engine::Env {
+            ans: req.ans.as_ref(),
+            vars: &req.vars,
+            steps: &req.steps,
+        };
+        let out = engine::eval_in(&req.input, &env, &req.settings)?;
+        let text = engine::decimal(&out.value, req.settings.digits);
+        Ok(Done {
+            value: out.value,
+            text,
+            assign: out.assign,
+        })
     }))
     .unwrap_or_else(|_| {
         Err(engine::Error {
@@ -110,25 +125,28 @@ mod tests {
     const LONG: Duration = Duration::from_secs(30);
 
     fn text(outcome: Option<Outcome>) -> String {
-        outcome.expect("no result").expect("eval error").1
+        outcome.expect("no result").expect("eval error").text
+    }
+
+    fn req(input: &str, ans: Option<Value>) -> Request {
+        Request {
+            input: input.into(),
+            ans,
+            vars: HashMap::new(),
+            steps: HashMap::new(),
+            settings: Settings::default(),
+        }
     }
 
     #[test]
     fn latest_request_wins() {
         let (tx, rx) = mpsc::channel();
         for generation in 1..=3 {
-            let input = generation.to_string();
-            let settings = Settings::default();
-            tx.send(Request {
-                generation,
-                input,
-                ans: None,
-                settings,
-            })
-            .unwrap();
+            tx.send((generation, req(&generation.to_string(), None)))
+                .unwrap();
         }
-        let req = latest(&rx).unwrap();
-        assert_eq!((req.generation, req.input.as_str()), (3, "3"));
+        let (generation, r) = latest(&rx).unwrap();
+        assert_eq!((generation, r.input.as_str()), (3, "3"));
         assert!(rx.try_recv().is_err());
         drop(tx);
         assert!(latest(&rx).is_none());
@@ -137,9 +155,8 @@ mod tests {
     #[test]
     fn superseded_results_are_dropped() {
         let mut w = Worker::spawn(|| {});
-        let s = Settings::default();
-        w.request("1+1", None, &s);
-        w.request("2+3", None, &s);
+        w.request(req("1+1", None));
+        w.request(req("2+3", None));
         assert_eq!(text(w.result(LONG)), "5");
         assert!(w.result(Duration::ZERO).is_none());
     }
@@ -147,7 +164,7 @@ mod tests {
     #[test]
     fn cancel_drops_the_pending_result() {
         let mut w = Worker::spawn(|| {});
-        w.request("1+1", None, &Settings::default());
+        w.request(req("1+1", None));
         w.cancel();
         assert!(w.result(Duration::from_millis(200)).is_none());
     }
@@ -155,12 +172,19 @@ mod tests {
     #[test]
     fn errors_and_ans_come_through() {
         let mut w = Worker::spawn(|| {});
-        let s = Settings::default();
-        w.request("1+", None, &s);
+        w.request(req("1+", None));
         assert!(w.result(LONG).unwrap().is_err());
-        let ans = engine::eval("21", None, &s).unwrap();
-        w.request("ans*2", Some(&ans), &s);
+        w.request(req("ans*2", Some(Value::from(21))));
         assert_eq!(text(w.result(LONG)), "42");
+        let mut r = req("x = y + #3", None);
+        r.vars.insert("y".into(), Value::from(1));
+        r.steps.insert(3, Value::from(2));
+        w.request(r);
+        let done = w.result(LONG).unwrap().unwrap();
+        assert_eq!(
+            (done.text.as_str(), done.assign.as_deref()),
+            ("3", Some("x"))
+        );
     }
 
     #[test]
@@ -170,7 +194,7 @@ mod tests {
         let mut w = Worker::spawn(move || {
             c.fetch_add(1, Ordering::SeqCst);
         });
-        w.request("7", None, &Settings::default());
+        w.request(req("7", None));
         assert_eq!(text(w.result(LONG)), "7");
         // The notification follows the send: give it a moment.
         let deadline = Instant::now() + LONG;

@@ -43,6 +43,10 @@ pub struct App {
     /// Enter was pressed while evaluating: commit as soon as the result arrives. Any newer
     /// evaluation clears it, so a result for other input is never committed.
     commit_when_ready: bool,
+    /// The variable the current input assigns (`x = …`), stored on commit (R-11).
+    assign: Option<String>,
+    /// User variables, saved in the `vars` state key so they survive restarts.
+    vars: HashMap<String, Value>,
     history: HistoryView,
     /// Row being shown while walking history with Up/Down (R-48).
     recall: Option<usize>,
@@ -123,6 +127,8 @@ impl App {
             worker: worker::Worker::spawn(move || ctx.request_repaint()),
             evaluating: false,
             commit_when_ready: false,
+            assign: None,
+            vars: HashMap::new(),
             history: HistoryView::default(),
             recall: None,
             show_history: true,
@@ -169,6 +175,16 @@ impl App {
         let signed = self.db.state("signed");
         if let Some(signed) = self.check(signed).flatten() {
             self.signed = signed != "0";
+        }
+        let vars = self.db.state("vars");
+        if let Some(vars) = self.check(vars).flatten() {
+            self.vars = vars
+                .lines()
+                .filter_map(|line| {
+                    let (name, value) = line.split_once('=')?;
+                    Some((name.to_string(), Value::from_storage(value)?))
+                })
+                .collect();
         }
         let saved = self.saved_current();
         self.current = saved.or_else(|| {
@@ -242,8 +258,25 @@ impl App {
             self.error = None;
             return;
         }
-        let ans = self.current.as_ref().map(|c| &c.value);
-        self.worker.request(&self.input, ans, &self.settings);
+        let mut steps = HashMap::new();
+        for id in engine::step_refs(&self.input) {
+            let step = self.db.get(id);
+            if let Some(v) = self
+                .check(step)
+                .flatten()
+                .and_then(|s| Value::from_storage(&s.value))
+            {
+                steps.insert(id, v);
+            }
+        }
+        let ans = self.current.as_ref().map(|c| c.value.clone());
+        self.worker.request(worker::Request {
+            input: self.input.clone(),
+            ans,
+            vars: self.vars.clone(),
+            steps,
+            settings: self.settings.clone(),
+        });
         self.evaluating = true;
         self.take_result(FAST_RESULT);
     }
@@ -258,8 +291,9 @@ impl App {
         };
         self.evaluating = false;
         match outcome {
-            Ok(preview) => {
-                self.preview = Some(preview);
+            Ok(done) => {
+                self.preview = Some((done.value, done.text));
+                self.assign = done.assign;
                 self.error = None;
             }
             Err(e) => self.error = Some(e),
@@ -300,6 +334,16 @@ impl App {
             self.preview = Some((value, text));
             return;
         };
+        if let Some(name) = self.assign.take() {
+            self.vars.insert(name, value.clone());
+            let mut saved: Vec<_> = self
+                .vars
+                .iter()
+                .map(|(name, v)| format!("{name}={}", v.to_storage()))
+                .collect();
+            saved.sort();
+            self.save_state("vars", &saved.join("\n"));
+        }
         self.set_current(Current {
             id: Some(id),
             full_expr,
