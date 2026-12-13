@@ -181,6 +181,7 @@ impl App {
             } else if response.clicked() {
                 self.copy_base(&ctx, base);
             }
+            response.context_menu(|ui| self.row_menu(ui, base));
         }
         self.hints(ui);
         ui.add_space(6.0);
@@ -283,6 +284,37 @@ impl App {
         }
     }
 
+    pub(super) fn set_grouping(&mut self, grouping: Grouping) {
+        self.grouping = grouping;
+        self.save_state("grouping", &grouping.to_state());
+    }
+
+    /// Right-click on a base row: edit, copy, and how digits are grouped (R-20).
+    fn row_menu(&mut self, ui: &mut egui::Ui, base: Base) {
+        let ctx = ui.ctx().clone();
+        if ui.button(format!("Edit {}", base.name())).clicked() {
+            self.start_row_edit(&ctx, base);
+            ui.close();
+        }
+        if ui.button(format!("Copy {}", base.name())).clicked() {
+            self.copy_base(&ctx, base);
+            ui.close();
+        }
+        ui.separator();
+        let mut g = self.grouping;
+        ui.label(RichText::new("HEX / BIN groups").color(DIM));
+        for &(groups, _, label) in &RADIX_GROUPS {
+            ui.radio_value(&mut g.radix, groups, label);
+        }
+        ui.label(RichText::new("DEC separator").color(DIM));
+        for &(sep, _, label) in &DEC_SEPS {
+            ui.radio_value(&mut g.dec, sep, RichText::new(label).font(mono(13.0)));
+        }
+        if g != self.grouping {
+            self.set_grouping(g);
+        }
+    }
+
     /// A base row being typed in: every valid edit replaces the input with the matching
     /// literal, so the result, the other rows and the bit grid follow as you type.
     fn edit_row(&mut self, ui: &mut egui::Ui, base: Base) {
@@ -345,29 +377,7 @@ impl App {
 
     /// One "HEX  FFFF 0000" row: click copies, double-click edits.
     fn base_row(&self, ui: &mut egui::Ui, w: &Word, base: Base) -> egui::Response {
-        let digits_per_word = |per_digit: u32| w.bits.div_ceil(per_digit) as usize;
-        let text = match base {
-            Base::Hex => group(
-                &format!("{:0width$X}", w.unsigned(), width = digits_per_word(4)),
-                4,
-                ' ',
-            ),
-            Base::Dec => {
-                let main = if self.settings.signed {
-                    w.signed().to_string()
-                } else {
-                    w.unsigned().to_string()
-                };
-                let (sign, digits) = main.split_at(usize::from(main.starts_with('-')));
-                format!("{sign}{}", group(digits, 3, ','))
-            }
-            Base::Oct => group(&format!("{:o}", w.unsigned()), 3, ' '),
-            Base::Bin => group(
-                &format!("{:0width$b}", w.unsigned(), width = w.bits as usize),
-                4,
-                ' ',
-            ),
-        };
+        let text = row_text(w, base, self.settings.signed, self.grouping);
         // The other reading of the same bits, when it differs (R-21).
         let other = match base {
             Base::Dec if self.settings.signed && w.signed() < 0 => {
@@ -399,7 +409,7 @@ impl App {
         });
         let shortcut = base.name().chars().next().unwrap().to_ascii_uppercase();
         response.on_hover_text(format!(
-            "Click to copy as {} (Ctrl+Shift+{shortcut})\nDouble-click to type a {} value",
+            "Click to copy as {} (Ctrl+Shift+{shortcut})\nDouble-click to type a {} value\nRight-click for digit grouping",
             literal(w, base, self.settings.signed),
             base.name(),
         ))
@@ -621,6 +631,162 @@ impl Base {
     }
 }
 
+/// How HEX and BIN digits are grouped (OCT follows in threes unless grouping is off).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RadixGroups {
+    /// `FFFF 0000`, `1111 0000`.
+    #[default]
+    Four,
+    /// `FF 00`, `11110000 00001111`.
+    Bytes,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum DecSep {
+    #[default]
+    Comma,
+    Underscore,
+    Space,
+    Off,
+}
+
+/// Digit grouping in the base rows (R-20). Only what's shown: copies stay plain literals.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grouping {
+    pub radix: RadixGroups,
+    pub dec: DecSep,
+}
+
+/// (choice, saved as, menu label)
+const RADIX_GROUPS: [(RadixGroups, &str, &str); 3] = [
+    (RadixGroups::Four, "4", "4 digits"),
+    (RadixGroups::Bytes, "bytes", "bytes"),
+    (RadixGroups::Off, "none", "none"),
+];
+const DEC_SEPS: [(DecSep, &str, &str); 4] = [
+    (DecSep::Comma, "comma", "1,000,000"),
+    (DecSep::Underscore, "underscore", "1_000_000"),
+    (DecSep::Space, "space", "1 000 000"),
+    (DecSep::Off, "none", "1000000"),
+];
+
+type Table<T> = [(T, &'static str, &'static str)];
+
+fn entry<T: PartialEq>(table: &'static Table<T>, x: T) -> &'static (T, &'static str, &'static str) {
+    table.iter().find(|e| e.0 == x).unwrap_or(&table[0])
+}
+
+/// The choice after `x` in a table, wrapping around.
+fn next<T: PartialEq + Copy>(table: &'static Table<T>, x: T) -> T {
+    let i = table.iter().position(|e| e.0 == x).unwrap_or(0);
+    table[(i + 1) % table.len()].0
+}
+
+impl RadixGroups {
+    pub fn next(self) -> Self {
+        next(&RADIX_GROUPS, self)
+    }
+
+    pub fn label(self) -> &'static str {
+        entry(&RADIX_GROUPS, self).2
+    }
+
+    /// Digits per group in a base's row.
+    fn size(self, base: Base) -> Option<usize> {
+        match (self, base) {
+            (RadixGroups::Off, _) => None,
+            (_, Base::Oct | Base::Dec) => Some(3),
+            (RadixGroups::Four, _) => Some(4),
+            (RadixGroups::Bytes, Base::Hex) => Some(2),
+            (RadixGroups::Bytes, Base::Bin) => Some(8),
+        }
+    }
+}
+
+impl DecSep {
+    pub fn next(self) -> Self {
+        next(&DEC_SEPS, self)
+    }
+
+    pub fn label(self) -> &'static str {
+        entry(&DEC_SEPS, self).2
+    }
+
+    fn char(self) -> Option<char> {
+        match self {
+            DecSep::Comma => Some(','),
+            DecSep::Underscore => Some('_'),
+            DecSep::Space => Some(' '),
+            DecSep::Off => None,
+        }
+    }
+}
+
+impl Grouping {
+    /// Saved as `"<groups> <separator>"`, e.g. `4 comma`.
+    fn to_state(self) -> String {
+        format!(
+            "{} {}",
+            entry(&RADIX_GROUPS, self.radix).1,
+            entry(&DEC_SEPS, self.dec).1
+        )
+    }
+
+    /// Unknown parts keep their default.
+    pub fn from_state(s: &str) -> Self {
+        let mut parts = s.split(' ');
+        let mut g = Grouping::default();
+        if let Some(e) = parts
+            .next()
+            .and_then(|p| RADIX_GROUPS.iter().find(|e| e.1 == p))
+        {
+            g.radix = e.0;
+        }
+        if let Some(e) = parts
+            .next()
+            .and_then(|p| DEC_SEPS.iter().find(|e| e.1 == p))
+        {
+            g.dec = e.0;
+        }
+        g
+    }
+}
+
+/// A row's digits as shown: zero-padded to the word for HEX and BIN, then grouped.
+fn row_text(w: &Word, base: Base, signed: bool, g: Grouping) -> String {
+    let (sign, digits) = match base {
+        Base::Hex => (
+            "",
+            format!(
+                "{:0width$X}",
+                w.unsigned(),
+                width = w.bits.div_ceil(4) as usize
+            ),
+        ),
+        Base::Bin => (
+            "",
+            format!("{:0width$b}", w.unsigned(), width = w.bits as usize),
+        ),
+        Base::Oct => ("", format!("{:o}", w.unsigned())),
+        Base::Dec if signed && w.signed() < 0 => ("-", w.signed().unsigned_abs().to_string()),
+        Base::Dec if signed => ("", w.signed().to_string()),
+        Base::Dec => ("", w.unsigned().to_string()),
+    };
+    let size = match base {
+        Base::Dec => g.dec.char().map(|_| 3),
+        _ => g.radix.size(base),
+    };
+    let sep = match base {
+        Base::Dec => g.dec.char().unwrap_or(' '),
+        _ => ' ',
+    };
+    match size {
+        Some(n) => format!("{sign}{}", group(&digits, n, sep)),
+        None => format!("{sign}{digits}"),
+    }
+}
+
 /// A base row turned into a text field (R-25).
 pub struct RowEdit {
     base: Base,
@@ -737,6 +903,47 @@ mod tests {
         ] {
             assert_eq!(colour_literal(src), None, "{src}");
         }
+    }
+
+    #[test]
+    fn rows_group_as_configured() {
+        let w = Word::new(&Value::from(-1234567), 32, true);
+        let text = |base, radix, dec| row_text(&w, base, true, Grouping { radix, dec });
+        use {DecSep as D, RadixGroups as R};
+        assert_eq!(text(Base::Hex, R::Four, D::Comma), "FFED 2979");
+        assert_eq!(text(Base::Hex, R::Bytes, D::Comma), "FF ED 29 79");
+        assert_eq!(text(Base::Hex, R::Off, D::Comma), "FFED2979");
+        assert_eq!(
+            text(Base::Bin, R::Bytes, D::Comma),
+            "11111111 11101101 00101001 01111001"
+        );
+        assert_eq!(text(Base::Bin, R::Four, D::Comma).len(), 32 + 7);
+        assert_eq!(text(Base::Oct, R::Four, D::Comma), "37 773 224 571");
+        assert_eq!(text(Base::Oct, R::Off, D::Comma), "37773224571");
+        assert_eq!(text(Base::Dec, R::Off, D::Comma), "-1,234,567");
+        assert_eq!(text(Base::Dec, R::Four, D::Underscore), "-1_234_567");
+        assert_eq!(text(Base::Dec, R::Four, D::Space), "-1 234 567");
+        assert_eq!(text(Base::Dec, R::Four, D::Off), "-1234567");
+        assert_eq!(
+            row_text(&w, Base::Dec, false, Grouping::default()),
+            "4,293,732,729"
+        );
+        let byte = Word::new(&Value::from(5), 8, false);
+        assert_eq!(row_text(&byte, Base::Hex, false, Grouping::default()), "05");
+    }
+
+    #[test]
+    fn grouping_round_trips_through_state() {
+        for &(radix, ..) in &RADIX_GROUPS {
+            for &(dec, ..) in &DEC_SEPS {
+                let g = Grouping { radix, dec };
+                assert_eq!(Grouping::from_state(&g.to_state()), g);
+            }
+        }
+        assert_eq!(Grouping::from_state("junk"), Grouping::default());
+        assert_eq!(Grouping::from_state(""), Grouping::default());
+        assert_eq!(RadixGroups::Off.next(), RadixGroups::Four);
+        assert_eq!(DecSep::Comma.next(), DecSep::Underscore);
     }
 
     #[test]

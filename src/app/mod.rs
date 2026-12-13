@@ -73,6 +73,8 @@ pub struct App {
     float_bits: bool,
     /// While dragging across the bit grid: the state being painted onto each bit.
     bit_drag: Option<bool>,
+    /// Digit grouping in the base rows (R-20).
+    grouping: programmer::Grouping,
     /// A base row being typed in (R-25).
     row_edit: Option<programmer::RowEdit>,
     prune: Option<history_panel::PruneDialog>,
@@ -170,6 +172,7 @@ impl App {
             show_keypad: true,
             float_bits: false,
             bit_drag: None,
+            grouping: programmer::Grouping::default(),
             row_edit: None,
             prune: None,
             palette: None,
@@ -218,6 +221,10 @@ impl App {
         let wrap = self.db.state("wrap");
         if let Some(wrap) = self.check(wrap).flatten() {
             self.settings.wrap = wrap != "0";
+        }
+        let grouping = self.db.state("grouping");
+        if let Some(grouping) = self.check(grouping).flatten() {
+            self.grouping = programmer::Grouping::from_state(&grouping);
         }
         let vars = self.db.state("vars");
         if let Some(vars) = self.check(vars).flatten() {

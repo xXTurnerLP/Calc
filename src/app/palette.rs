@@ -22,6 +22,8 @@ pub enum Command {
     CopyResult,
     CopyBase(Base),
     EditBase(Base),
+    CycleRadixGroups,
+    CycleDecSep,
     ClearInput,
     Undo,
     Redo,
@@ -74,6 +76,8 @@ const ACTIONS: &[(Command, &str, &str, &str)] = &[
     (Command::EditBase(Base::Dec), "Edit dec row", "Type a decimal value; the input follows", ""),
     (Command::EditBase(Base::Oct), "Edit oct row", "Type an octal value; the input follows", ""),
     (Command::EditBase(Base::Bin), "Edit bin row", "Type a binary value; the input follows", ""),
+    (Command::CycleRadixGroups, "Cycle hex/bin grouping", "Groups of 4 digits, bytes, none", ""),
+    (Command::CycleDecSep, "Cycle decimal separator", "1,000  1_000  1 000  1000", ""),
     (Command::ClearInput, "Clear input", "Empty the expression line", "Esc"),
     (Command::Undo, "Undo", "Undo the last input edit", "Ctrl+Z"),
     (Command::Redo, "Redo", "Redo an undone input edit", "Ctrl+Y"),
@@ -290,6 +294,18 @@ impl App {
             },
             Command::CopyBase(base) => self.copy_base(ctx, base),
             Command::EditBase(base) => self.start_row_edit(ctx, base),
+            Command::CycleRadixGroups => {
+                let mut g = self.grouping;
+                g.radix = g.radix.next();
+                self.set_grouping(g);
+                self.toast(ctx, format!("Hex/bin grouping: {}", g.radix.label()));
+            }
+            Command::CycleDecSep => {
+                let mut g = self.grouping;
+                g.dec = g.dec.next();
+                self.set_grouping(g);
+                self.toast(ctx, format!("Decimal separator: {}", g.dec.label()));
+            }
             Command::ClearInput => {
                 self.recall = None;
                 self.set_input(String::new());
