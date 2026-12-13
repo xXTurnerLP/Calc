@@ -35,12 +35,13 @@ src/
     value.rs     number type wrapper (arbitrary precision) + int views
     format.rs    Value -> decimal display string
     word.rs      fixed-width integer views (word size, signedness) + digit grouping
+    float.rs     IEEE-754 views: value as f32/f64, integer bits read as a float
   history.rs     SQLite store: append step, page, prune, key/value state
   app/
     mod.rs       App state + actions (commit, fork, recall…); eframe::App lays out panels
     input.rs     expression line, live result, toast
     history_panel.rs  virtualised history list, row actions, prune dialog
-    programmer.rs     bases, word size/signedness, bit grid
+    programmer.rs     bases, word size/signedness/wrap, bit grid, float rows
     keypad.rs    button grid that edits the input at its cursor
     widgets.rs   palette + small shared drawing helpers
 ```

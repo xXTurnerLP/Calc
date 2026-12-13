@@ -3,7 +3,7 @@
 
 use super::App;
 use super::widgets::{ACCENT, DIM, WARN, mono};
-use crate::engine::{Value, Word, group};
+use crate::engine::{Fit, Float, Value, Width, Word, group};
 use eframe::egui::{self, RichText, Sense, Stroke};
 
 pub const WORD_SIZES: [u32; 4] = [8, 16, 32, 64];
@@ -23,27 +23,34 @@ impl App {
     }
 
     fn word(&self) -> Word {
-        match self.panel_value() {
-            Some(v) => Word::new(v, self.word_bits, self.signed),
-            None => Word::new(&Value::from(0), self.word_bits, self.signed),
-        }
+        let zero = Value::from(0);
+        let v = self.panel_value().unwrap_or(&zero);
+        Word::new(v, self.settings.word_bits, self.settings.signed)
     }
 
     pub(super) fn set_word_bits(&mut self, bits: u32) {
-        self.word_bits = bits;
+        self.settings.word_bits = bits;
         self.save_state("word_bits", &bits.to_string());
+        self.evaluate();
     }
 
     pub(super) fn toggle_signed(&mut self) {
-        self.signed = !self.signed;
-        self.save_state("signed", if self.signed { "1" } else { "0" });
+        self.settings.signed = !self.settings.signed;
+        self.save_state("signed", if self.settings.signed { "1" } else { "0" });
+        self.evaluate();
+    }
+
+    fn toggle_wrap(&mut self) {
+        self.settings.wrap = !self.settings.wrap;
+        self.save_state("wrap", if self.settings.wrap { "1" } else { "0" });
+        self.evaluate();
     }
 
     /// Literal text for a base, the way it's copied: it always parses back as the same number.
     fn literal(&self, w: &Word, base: Base) -> String {
         match base {
             Base::Hex => format!("0x{:X}", w.unsigned()),
-            Base::Dec if self.signed => w.signed().to_string(),
+            Base::Dec if self.settings.signed => w.signed().to_string(),
             Base::Dec => w.unsigned().to_string(),
             Base::Oct => format!("0o{:o}", w.unsigned()),
             Base::Bin => format!("0b{:b}", w.unsigned()),
@@ -59,7 +66,7 @@ impl App {
     /// Replace the input with the given bits, so the user can keep editing or press Enter.
     fn set_bits(&mut self, raw: u64) {
         let w = Word { raw, ..self.word() };
-        let text = if self.signed && w.signed() < 0 {
+        let text = if self.settings.signed && w.signed() < 0 {
             format!("-0x{:X}", w.signed().unsigned_abs())
         } else {
             format!("0x{:X}", w.unsigned())
@@ -76,7 +83,7 @@ impl App {
             for bits in WORD_SIZES {
                 let label = RichText::new(bits.to_string()).font(mono(13.0));
                 let key = WORD_SIZES.iter().position(|&b| b == bits).unwrap() + 1;
-                let button = egui::Button::new(label).selected(self.word_bits == bits);
+                let button = egui::Button::new(label).selected(self.settings.word_bits == bits);
                 if ui
                     .add(button)
                     .on_hover_text(format!("{bits}-bit (Alt+{key})"))
@@ -86,7 +93,11 @@ impl App {
                 }
             }
             ui.add_space(6.0);
-            let sign = if self.signed { "signed" } else { "unsigned" };
+            let sign = if self.settings.signed {
+                "signed"
+            } else {
+                "unsigned"
+            };
             let button = egui::Button::new(RichText::new(sign).font(mono(13.0)));
             if ui
                 .add(button)
@@ -95,12 +106,27 @@ impl App {
             {
                 self.toggle_signed();
             }
+            let button = egui::Button::new(RichText::new("wrap").font(mono(13.0)))
+                .selected(self.settings.wrap);
+            if ui
+                .add(button)
+                .on_hover_text(
+                    "Wrap integer results to the word size and signedness, like C's u32/i32",
+                )
+                .clicked()
+            {
+                self.toggle_wrap();
+            }
             let mut notes = Vec::new();
             if w.fraction_dropped {
                 notes.push("fraction dropped".to_string());
             }
             if w.wrapped {
-                let kind = if self.signed { "signed" } else { "unsigned" };
+                let kind = if self.settings.signed {
+                    "signed"
+                } else {
+                    "unsigned"
+                };
                 notes.push(format!("doesn't fit {}-bit {kind}: low bits shown", w.bits));
             }
             if !notes.is_empty() {
@@ -119,6 +145,55 @@ impl App {
         if let Some(raw) = self.bit_grid(ui, &w) {
             self.set_bits(raw);
         }
+        ui.add_space(6.0);
+        self.float_section(ui);
+    }
+
+    /// The value as f64/f32, or the integer's bits read as one (R-28).
+    fn float_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [36.0, 18.0],
+                egui::Label::new(RichText::new("FLOAT").font(mono(12.0)).color(DIM)),
+            );
+            for (bits, label, hover) in [
+                (false, "value", "The value stored as a float"),
+                (
+                    true,
+                    "bits",
+                    "The value's bits read as a float (0x3F800000 → 1 as f32)",
+                ),
+            ] {
+                let button = egui::Button::new(RichText::new(label).font(mono(12.0)))
+                    .selected(self.float_bits == bits);
+                if ui.add(button).on_hover_text(hover).clicked() {
+                    self.float_bits = bits;
+                }
+            }
+        });
+        let zero = Value::from(0);
+        let v = self.panel_value().unwrap_or(&zero);
+        // Bits mode reads the low 64 bits whatever the word size, so an f64 pattern fits.
+        let raw = Word::new(v, 64, false).raw;
+        let floats = [Width::F64, Width::F32].map(|width| {
+            if self.float_bits {
+                Float::from_bits(raw, width)
+            } else {
+                Float::from_value(v, width)
+            }
+        });
+        let ctx = ui.ctx().clone();
+        for f in floats {
+            // Copy what this mode is for: the bits of a value, or the value of some bits.
+            let copy = if self.float_bits {
+                f.short.clone()
+            } else {
+                format!("0x{}", f.hex())
+            };
+            if float_row(ui, &f, &copy) {
+                self.copy(&ctx, &copy, name(f.width));
+            }
+        }
     }
 
     /// One "HEX  FFFF 0000" row. Returns true when clicked (copy).
@@ -131,7 +206,7 @@ impl App {
                 ' ',
             ),
             Base::Dec => {
-                let main = if self.signed {
+                let main = if self.settings.signed {
                     w.signed().to_string()
                 } else {
                     w.unsigned().to_string()
@@ -148,42 +223,33 @@ impl App {
         };
         // The other reading of the same bits, when it differs (R-21).
         let other = match base {
-            Base::Dec if self.signed && w.signed() < 0 => {
+            Base::Dec if self.settings.signed && w.signed() < 0 => {
                 Some(format!("unsigned {}", w.unsigned()))
             }
-            Base::Dec if !self.signed && w.signed() < 0 => Some(format!("signed {}", w.signed())),
+            Base::Dec if !self.settings.signed && w.signed() < 0 => {
+                Some(format!("signed {}", w.signed()))
+            }
             _ => None,
         };
 
-        let response = ui
-            .horizontal(|ui| {
-                ui.add_sized(
-                    [36.0, 18.0],
-                    egui::Label::new(
-                        RichText::new(base.name().to_uppercase())
-                            .font(mono(12.0))
-                            .color(DIM),
-                    ),
-                );
-                ui.add(
-                    egui::Label::new(RichText::new(&text).font(mono(15.0)))
-                        .truncate()
-                        .selectable(false),
-                );
-                if let Some(other) = other {
-                    ui.label(RichText::new(other).font(mono(12.0)).color(DIM));
-                }
-            })
-            .response
-            .interact(Sense::click());
-        if response.hovered() {
-            ui.painter().rect_stroke(
-                response.rect.expand(1.0),
-                3.0,
-                Stroke::new(1.0, ui.visuals().widgets.hovered.bg_stroke.color),
-                egui::StrokeKind::Outside,
+        let response = copy_row(ui, |ui| {
+            ui.add_sized(
+                [36.0, 18.0],
+                egui::Label::new(
+                    RichText::new(base.name().to_uppercase())
+                        .font(mono(12.0))
+                        .color(DIM),
+                ),
             );
-        }
+            ui.add(
+                egui::Label::new(RichText::new(&text).font(mono(15.0)))
+                    .truncate()
+                    .selectable(false),
+            );
+            if let Some(other) = other {
+                ui.label(RichText::new(other).font(mono(12.0)).color(DIM));
+            }
+        });
         let shortcut = base.name().chars().next().unwrap().to_ascii_uppercase();
         response
             .on_hover_text(format!(
@@ -290,6 +356,73 @@ impl App {
         }
         (raw != w.raw).then_some(raw)
     }
+}
+
+/// One "f64  3FB9 9999 9999 999A  0.1  rounded" row; sign, exponent and exact value on hover. Returns true when clicked (copy).
+fn float_row(ui: &mut egui::Ui, f: &Float, copy: &str) -> bool {
+    let mut tags = Vec::new();
+    match f.fit {
+        Fit::Exact => {}
+        Fit::Rounded => tags.push("rounded"),
+        Fit::Overflow => tags.push("overflow"),
+    }
+    if f.category == std::num::FpCategory::Subnormal {
+        tags.push("subnormal");
+    }
+    let response = copy_row(ui, |ui| {
+        ui.add_sized(
+            [36.0, 18.0],
+            egui::Label::new(RichText::new(name(f.width)).font(mono(12.0)).color(DIM)),
+        );
+        ui.label(RichText::new(group(&f.hex(), 4, ' ')).font(mono(15.0)));
+        ui.add_space(8.0);
+        let color = if f.fit == Fit::Overflow {
+            WARN
+        } else {
+            ui.visuals().text_color()
+        };
+        ui.add(
+            egui::Label::new(RichText::new(&f.short).font(mono(15.0)).color(color))
+                .truncate()
+                .selectable(false),
+        );
+        if !tags.is_empty() {
+            ui.label(RichText::new(tags.join(" ")).font(mono(12.0)).color(DIM));
+        }
+    });
+    let exponent = match f.unbiased_exponent() {
+        Some(e) => format!("{} (2^{e})", f.exponent),
+        None => f.exponent.to_string(),
+    };
+    response
+        .on_hover_text(format!(
+            "sign {}, exponent {exponent}, mantissa 0x{:X}\n= {}\n\nClick to copy {copy}",
+            u8::from(f.negative),
+            f.mantissa,
+            f.exact,
+        ))
+        .clicked()
+}
+
+fn name(width: Width) -> &'static str {
+    match width {
+        Width::F32 => "f32",
+        Width::F64 => "f64",
+    }
+}
+
+/// A clickable row that outlines itself on hover, like the base rows.
+fn copy_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let response = ui.horizontal(contents).response.interact(Sense::click());
+    if response.hovered() {
+        ui.painter().rect_stroke(
+            response.rect.expand(1.0),
+            3.0,
+            Stroke::new(1.0, ui.visuals().widgets.hovered.bg_stroke.color),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response
 }
 
 #[derive(Clone, Copy)]

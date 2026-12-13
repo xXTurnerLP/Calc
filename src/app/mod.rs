@@ -58,9 +58,8 @@ pub struct App {
     /// Whether the window is wide enough for the history side panel, as of this frame.
     history_fits: bool,
     show_keypad: bool,
-    /// Programmer panel word size (8/16/32/64) and signedness. Views only: math is unbounded.
-    word_bits: u32,
-    signed: bool,
+    /// The FLOAT rows read the value's bits as a float instead of storing the value as one.
+    float_bits: bool,
     /// While dragging across the bit grid: the state being painted onto each bit.
     bit_drag: Option<bool>,
     prune: Option<history_panel::PruneDialog>,
@@ -135,8 +134,7 @@ impl App {
             narrow_history: false,
             history_fits: true,
             show_keypad: true,
-            word_bits: 64,
-            signed: true,
+            float_bits: false,
             bit_drag: None,
             prune: None,
             toast: None,
@@ -170,11 +168,15 @@ impl App {
         if let Some(bits) = self.check(bits).flatten().and_then(|b| b.parse().ok())
             && programmer::WORD_SIZES.contains(&bits)
         {
-            self.word_bits = bits;
+            self.settings.word_bits = bits;
         }
         let signed = self.db.state("signed");
         if let Some(signed) = self.check(signed).flatten() {
-            self.signed = signed != "0";
+            self.settings.signed = signed != "0";
+        }
+        let wrap = self.db.state("wrap");
+        if let Some(wrap) = self.check(wrap).flatten() {
+            self.settings.wrap = wrap != "0";
         }
         let vars = self.db.state("vars");
         if let Some(vars) = self.check(vars).flatten() {

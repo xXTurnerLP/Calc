@@ -4,6 +4,7 @@ use super::Error;
 use super::lexer::{Op, Tok, lex};
 use super::parser::{Expr, Kind, op_symbol, parse};
 use super::value::Value;
+use super::word::Word;
 use dashu::base::{Abs, BitTest, CubicRoot, Gcd, SquareRoot, UnsignedAbs};
 use dashu::float::round::mode::HalfAway;
 use dashu::float::{Context, DBig, FpResult};
@@ -27,6 +28,12 @@ pub struct Settings {
     pub digits: usize,
     /// Results larger than this many bits are refused instead of freezing the app (R-10).
     pub max_bits: usize,
+    /// Word size (8/16/32/64) for the word functions (`rol`, `clz`, …), the panel views, and wrap.
+    pub word_bits: u32,
+    /// Whether a word is read as signed (two's complement) or unsigned.
+    pub signed: bool,
+    /// Wrap integer results to the word size and signedness, like C's `u32`/`i32` (R-27).
+    pub wrap: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +42,9 @@ impl Default for Settings {
             angle: AngleUnit::Deg,
             digits: 64,
             max_bits: 1 << 22, // ~1.26 million decimal digits
+            word_bits: 64,
+            signed: true,
+            wrap: false,
         }
     }
 }
@@ -91,6 +101,11 @@ pub fn eval_in(src: &str, env: &Env, settings: &Settings) -> Result<Outcome, Err
         _ => None,
     };
     let value = ev.eval(&expr)?;
+    let value = if settings.wrap {
+        wrap(value, settings)
+    } else {
+        value
+    };
     Ok(Outcome { value, assign })
 }
 
@@ -104,6 +119,21 @@ pub fn step_refs(src: &str) -> Vec<i64> {
             _ => None,
         })
         .collect()
+}
+
+/// Wrap mode (R-27): an integer result is cut to the word and read back with its signedness.
+/// Only the final result wraps: at 32 bits unsigned, `0xFFFFFFFF * 2 / 2` is 0xFFFFFFFF, where
+/// C's `u32` would give 0x7FFFFFFF. Non-integers are left alone.
+fn wrap(v: Value, settings: &Settings) -> Value {
+    if v.to_int().is_none() {
+        return v;
+    }
+    let w = Word::new(&v, settings.word_bits, settings.signed);
+    if settings.signed {
+        Value::from(w.signed())
+    } else {
+        Value::from(IBig::from(w.unsigned()))
+    }
 }
 
 type Res = Result<Value, Error>;
@@ -270,29 +300,41 @@ impl Evaluator<'_> {
             }
             Op::Shl | Op::Shr => {
                 let sym = &format!("'{}'", op_symbol(op));
-                let x = self.int(&a, sym, sa)?;
-                let n = self.int(&b, sym, sb)?;
-                if n < IBig::ZERO {
-                    return Err(Error::new("shift amount can't be negative", sb.clone()));
-                }
-                let n = usize::try_from(&n).unwrap_or(usize::MAX);
-                if op == Op::Shr {
-                    // Arithmetic shift: rounds toward negative infinity, like Python.
-                    return Ok(Value::from(if n >= bit_len(&x) {
-                        if x < IBig::ZERO {
-                            IBig::NEG_ONE
-                        } else {
-                            IBig::ZERO
-                        }
-                    } else {
-                        x >> n
-                    }));
-                }
-                self.too_large(bit_len(&x) as f64 + n as f64, sb)?;
-                Ok(Value::from(x << n))
+                self.shift(op == Op::Shl, &a, &b, sa, sb, sym)
             }
             Op::Not | Op::Fact => unreachable!("not a binary operator: {op:?}"),
         }
+    }
+
+    /// `<<`, and `>>` as an arithmetic shift: rounds toward negative infinity, like Python.
+    fn shift(
+        &self,
+        left: bool,
+        a: &Value,
+        b: &Value,
+        sa: &Range<usize>,
+        sb: &Range<usize>,
+        what: &str,
+    ) -> Res {
+        let x = self.int(a, what, sa)?;
+        let n = self.int(b, what, sb)?;
+        if n < IBig::ZERO {
+            return Err(Error::new("shift amount can't be negative", sb.clone()));
+        }
+        let n = usize::try_from(&n).unwrap_or(usize::MAX);
+        if !left {
+            return Ok(Value::from(if n >= bit_len(&x) {
+                if x < IBig::ZERO {
+                    IBig::NEG_ONE
+                } else {
+                    IBig::ZERO
+                }
+            } else {
+                x >> n
+            }));
+        }
+        self.too_large(bit_len(&x) as f64 + n as f64, sb)?;
+        Ok(Value::from(x << n))
     }
 
     /// `%` truncates (sign follows the dividend, like C/Rust); `mod()` floors (sign follows
@@ -370,6 +412,11 @@ impl Evaluator<'_> {
             }
         };
         let arg_span = |i: usize| args.get(i).map_or(span.clone(), |a| a.span.clone());
+        if let Some(n) = bit_arity(name) {
+            arity(n)?;
+            let spans: Vec<_> = (0..n).map(arg_span).collect();
+            return self.bit_function(name, &vals, &spans);
+        }
         let ctx = self.ctx();
 
         match name {
@@ -537,6 +584,107 @@ impl Evaluator<'_> {
         }
     }
 
+    /// The bit functions (R-26). Arguments must be whole numbers.
+    ///
+    /// Word functions (`rol ror popcnt clz ctz bswap bitrev`) read `x` as a word of
+    /// `settings.word_bits` bits, negatives as two's complement, and return the *unsigned* word
+    /// (`bswap(1)` at 32 bits is 16777216 whatever the signedness: turn on wrap (R-27) to read it
+    /// as signed). The counts (`popcnt clz ctz`) are plain counts; `clz(0) = ctz(0) = word size`.
+    ///
+    /// The others don't need a word size and work on unbounded two's complement integers, like
+    /// `~ & | >>`: `nand(0, 0) = ~0 = -1`, `sar` is `>>`, `bits(-1, 7, 4) = 15`,
+    /// `align_down(-5, 4) = -8`, and `next_pow2(0) = 1`.
+    fn bit_function(&self, name: &str, vals: &[Value], spans: &[Range<usize>]) -> Res {
+        let bits = self.settings.word_bits;
+        let mask = u64::MAX >> (64 - bits);
+        let int = |i: usize| self.int(&vals[i], name, &spans[i]);
+        let word = |i: usize| -> Result<u64, Error> {
+            int(i)?;
+            Ok(Word::new(&vals[i], bits, self.settings.signed).raw)
+        };
+        let count = |n: u32| Ok(Value::from(i64::from(n)));
+        let unsigned = |w: u64| Ok(Value::from(IBig::from(w & mask)));
+
+        match name {
+            "rol" | "ror" => {
+                let w = word(0)?;
+                let n = int(1)?;
+                let b = IBig::from(bits);
+                // Rotating by the word size is a no-op, and a negative count rotates the other way.
+                let k = u32::try_from(&(((n % &b) + &b) % &b)).expect("reduced below word size");
+                let k = if name == "ror" { (bits - k) % bits } else { k };
+                if k == 0 {
+                    return unsigned(w);
+                }
+                unsigned(w << k | w >> (bits - k))
+            }
+            "popcnt" => count(word(0)?.count_ones()),
+            "clz" => count(word(0)?.leading_zeros() - (64 - bits)),
+            "ctz" => count(word(0)?.trailing_zeros().min(bits)),
+            "bswap" => unsigned(word(0)?.swap_bytes() >> (64 - bits)),
+            "bitrev" => unsigned(word(0)?.reverse_bits() >> (64 - bits)),
+            "sar" => self.shift(false, &vals[0], &vals[1], &spans[0], &spans[1], name),
+            "nand" | "nor" | "xnor" => {
+                let (a, b) = (int(0)?, int(1)?);
+                Ok(Value::from(!match name {
+                    "nand" => a & b,
+                    "nor" => a | b,
+                    _ => a ^ b,
+                }))
+            }
+            "align_up" | "align_down" => {
+                let x = int(0)?;
+                let n = int(1)?;
+                if n <= IBig::ZERO || (&n & (&n - IBig::ONE)) != IBig::ZERO {
+                    return Err(Error::new(
+                        "alignment must be a power of two",
+                        spans[1].clone(),
+                    ));
+                }
+                // -n is all ones above the alignment bits.
+                Ok(Value::from(if name == "align_up" {
+                    (x + &n - IBig::ONE) & -n
+                } else {
+                    x & -n
+                }))
+            }
+            "next_pow2" => {
+                let x = int(0)?;
+                if x < IBig::ZERO {
+                    return Err(Error::new("next_pow2 needs a number ≥ 0", spans[0].clone()));
+                }
+                if x <= IBig::ONE {
+                    return Ok(Value::from(1));
+                }
+                Ok(Value::from(IBig::ONE << bit_len(&(x - IBig::ONE))))
+            }
+            "bits" => {
+                let (hi, lo) = (int(1)?, int(2)?);
+                if lo < IBig::ZERO {
+                    return Err(Error::new("bit index can't be negative", spans[2].clone()));
+                }
+                if hi < lo {
+                    return Err(Error::new("hi must be ≥ lo", spans[1].clone()));
+                }
+                let width = u64::try_from(&(hi - &lo + IBig::ONE)).unwrap_or(u64::MAX);
+                self.too_large(width as f64, &spans[1])?;
+                let low = self.shift(
+                    false,
+                    &vals[0],
+                    &Value::from(lo),
+                    &spans[0],
+                    &spans[2],
+                    name,
+                )?;
+                let low = low.to_int().expect("a shift gives an integer");
+                Ok(Value::from(
+                    low & ((IBig::ONE << width as usize) - IBig::ONE),
+                ))
+            }
+            _ => unreachable!("bit_arity and bit_function disagree on {name}"),
+        }
+    }
+
     /// Full-turn divisor for the `*_unit` trig functions, or None for radians.
     fn unit(&self) -> Option<usize> {
         match self.settings.angle {
@@ -561,38 +709,49 @@ fn is_builtin(name: &str) -> bool {
     matches!(name, "pi" | "π" | "tau" | "τ" | "e" | "ans" | "in") || is_function(name)
 }
 
+/// Argument count of a bit function (R-26), or None if `name` isn't one.
+fn bit_arity(name: &str) -> Option<usize> {
+    match name {
+        "popcnt" | "clz" | "ctz" | "bswap" | "bitrev" | "next_pow2" => Some(1),
+        "rol" | "ror" | "sar" | "nand" | "nor" | "xnor" | "align_up" | "align_down" => Some(2),
+        "bits" => Some(3),
+        _ => None,
+    }
+}
+
 fn is_function(name: &str) -> bool {
-    matches!(
-        name,
-        "abs"
-            | "floor"
-            | "ceil"
-            | "round"
-            | "trunc"
-            | "fact"
-            | "sqrt"
-            | "cbrt"
-            | "ln"
-            | "log"
-            | "log10"
-            | "log2"
-            | "exp"
-            | "sin"
-            | "cos"
-            | "tan"
-            | "asin"
-            | "acos"
-            | "atan"
-            | "atan2"
-            | "sinh"
-            | "cosh"
-            | "tanh"
-            | "min"
-            | "max"
-            | "gcd"
-            | "lcm"
-            | "mod"
-    )
+    bit_arity(name).is_some()
+        || matches!(
+            name,
+            "abs"
+                | "floor"
+                | "ceil"
+                | "round"
+                | "trunc"
+                | "fact"
+                | "sqrt"
+                | "cbrt"
+                | "ln"
+                | "log"
+                | "log10"
+                | "log2"
+                | "exp"
+                | "sin"
+                | "cos"
+                | "tan"
+                | "asin"
+                | "acos"
+                | "atan"
+                | "atan2"
+                | "sinh"
+                | "cosh"
+                | "tanh"
+                | "min"
+                | "max"
+                | "gcd"
+                | "lcm"
+                | "mod"
+        )
 }
 
 /// Decimal order of magnitude: floor(log10(|x|)). Zero counts as very small.
@@ -720,6 +879,271 @@ mod tests {
         assert_eq!(e.span, 0..3, "points at the bad operand");
         assert!(e.msg.contains("whole number"));
         assert!(err("1 << -1").msg.contains("negative"));
+    }
+
+    fn calc_bits(src: &str, word_bits: u32) -> String {
+        let s = Settings {
+            word_bits,
+            ..Settings::default()
+        };
+        calc_with(src, &s)
+    }
+
+    #[test]
+    fn rotate_within_word() {
+        assert_eq!(calc_bits("rol(0x81, 1)", 8), "3");
+        assert_eq!(calc_bits("ror(0x81, 1)", 8), "192");
+        assert_eq!(calc_bits("rol(1, 8)", 8), "1", "full turn is a no-op");
+        assert_eq!(calc_bits("rol(1, -1)", 8), "128", "negative rotates right");
+        assert_eq!(calc_bits("ror(1, 0)", 8), "1");
+        assert_eq!(calc_bits("rol(0x80000000, 1)", 32), "1");
+        assert_eq!(calc_bits("ror(1, 1)", 64), "9223372036854775808");
+        assert_eq!(
+            calc_bits("rol(-1, 3)", 16),
+            "65535",
+            "negatives are two's complement"
+        );
+        assert_eq!(
+            calc_bits("rol(0x1FF, 0)", 8),
+            "255",
+            "input is cut to the word"
+        );
+    }
+
+    #[test]
+    fn rotate_matches_native() {
+        let samples = [
+            0u64,
+            1,
+            0x8000_0000_0000_0001,
+            0xDEAD_BEEF_CAFE_F00D,
+            u64::MAX,
+        ];
+        for &x in &samples {
+            for n in [0u32, 1, 7, 31, 63, 64, 100] {
+                assert_eq!(
+                    calc(&format!("rol({x}, {n})")),
+                    x.rotate_left(n).to_string()
+                );
+                assert_eq!(
+                    calc(&format!("ror({x}, {n})")),
+                    x.rotate_right(n).to_string()
+                );
+                let x32 = x as u32;
+                assert_eq!(
+                    calc_bits(&format!("rol({x}, {n})"), 32),
+                    x32.rotate_left(n).to_string()
+                );
+                assert_eq!(
+                    calc_bits(&format!("ror({x}, {n})"), 32),
+                    x32.rotate_right(n).to_string()
+                );
+            }
+            assert_eq!(calc(&format!("popcnt({x})")), x.count_ones().to_string());
+            assert_eq!(calc(&format!("bswap({x})")), x.swap_bytes().to_string());
+            assert_eq!(calc(&format!("bitrev({x})")), x.reverse_bits().to_string());
+            let x16 = x as u16;
+            assert_eq!(
+                calc_bits(&format!("bswap({x})"), 16),
+                x16.swap_bytes().to_string()
+            );
+            assert_eq!(
+                calc_bits(&format!("bitrev({x})"), 16),
+                x16.reverse_bits().to_string()
+            );
+            assert_eq!(
+                calc_bits(&format!("clz({x})"), 16),
+                x16.leading_zeros().to_string()
+            );
+            assert_eq!(
+                calc_bits(&format!("ctz({x})"), 16),
+                x16.trailing_zeros().to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn counting_bits() {
+        assert_eq!(calc("popcnt(0xFF)"), "8");
+        assert_eq!(calc("popcnt(-1)"), "64");
+        assert_eq!(calc_bits("popcnt(-1)", 8), "8");
+        assert_eq!(calc_bits("clz(1)", 32), "31");
+        assert_eq!(calc_bits("clz(0)", 32), "32", "clz(0) is the word size");
+        assert_eq!(calc_bits("ctz(0)", 16), "16", "ctz(0) is the word size");
+        assert_eq!(calc_bits("ctz(0x100)", 8), "8", "0x100 is 0 in 8 bits");
+        assert_eq!(calc("ctz(0x80)"), "7");
+        assert_eq!(calc_bits("clz(-1)", 8), "0");
+    }
+
+    #[test]
+    fn byte_and_bit_reversal() {
+        assert_eq!(
+            calc_bits("bswap(0x11223344)", 32),
+            (0x4433_2211u32).to_string()
+        );
+        assert_eq!(calc_bits("bswap(0x1234)", 16), (0x3412).to_string());
+        assert_eq!(calc_bits("bswap(0xAB)", 8), "171");
+        assert_eq!(calc_bits("bitrev(1)", 8), "128");
+        assert_eq!(
+            calc_bits("bitrev(0b1101)", 4 * 2),
+            (0b1011_0000).to_string()
+        );
+        assert_eq!(
+            calc_bits("bswap(-2)", 16),
+            (0xFEFFu16).to_string(),
+            "result is the unsigned word"
+        );
+    }
+
+    #[test]
+    fn word_functions_ignore_signedness_of_result() {
+        for signed in [true, false] {
+            let s = Settings {
+                word_bits: 8,
+                signed,
+                ..Settings::default()
+            };
+            assert_eq!(calc_with("bitrev(1)", &s), "128");
+            assert_eq!(calc_with("rol(-1, 1)", &s), "255");
+        }
+    }
+
+    #[test]
+    fn logic_functions_are_unbounded() {
+        assert_eq!(calc("nand(0, 0)"), "-1", "like ~(0 & 0)");
+        assert_eq!(calc("nand(0xF, 0x3) & 0xFF"), "252");
+        assert_eq!(calc("nor(0xF0, 0x0F) & 0xFF"), "0");
+        assert_eq!(calc("xnor(5, 5)"), "-1");
+        assert_eq!(calc("xnor(6, 3) & 0xF"), "10");
+        assert_eq!(calc("sar(-5, 1)"), "-3", "same as >>");
+        assert_eq!(calc("sar(0x80, 4)"), "8");
+        assert!(err("sar(1, -1)").msg.contains("negative"));
+    }
+
+    #[test]
+    fn alignment() {
+        assert_eq!(calc("align_up(13, 8)"), "16");
+        assert_eq!(calc("align_up(16, 8)"), "16");
+        assert_eq!(calc("align_up(0, 4096)"), "0");
+        assert_eq!(calc("align_down(13, 8)"), "8");
+        assert_eq!(
+            calc("align_down(-5, 4)"),
+            "-8",
+            "floors like C on two's complement"
+        );
+        assert_eq!(calc("align_up(-5, 4)"), "-4");
+        assert_eq!(calc("align_up(5, 1)"), "5");
+        let e = err("align_up(13, 6)");
+        assert!(e.msg.contains("power of two"));
+        assert_eq!(e.span, 13..14, "points at the alignment");
+        assert!(err("align_down(13, 0)").msg.contains("power of two"));
+        assert!(err("align_down(13, -8)").msg.contains("power of two"));
+    }
+
+    #[test]
+    fn next_power_of_two() {
+        assert_eq!(calc("next_pow2(0)"), "1");
+        assert_eq!(calc("next_pow2(1)"), "1");
+        assert_eq!(calc("next_pow2(2)"), "2");
+        assert_eq!(calc("next_pow2(3)"), "4");
+        assert_eq!(calc("next_pow2(1000)"), "1024");
+        assert_eq!(calc("next_pow2(2**64 + 1)"), calc("2**65"), "unbounded");
+        assert!(err("next_pow2(-1)").msg.contains("≥ 0"));
+    }
+
+    #[test]
+    fn bit_fields() {
+        assert_eq!(calc("bits(0xABCD, 7, 4)"), "12");
+        assert_eq!(calc("bits(0xABCD, 15, 12)"), "10");
+        assert_eq!(calc("bits(0xABCD, 0, 0)"), "1");
+        assert_eq!(
+            calc("bits(-1, 7, 4)"),
+            "15",
+            "negatives are two's complement"
+        );
+        assert_eq!(calc("bits(1, 200, 100)"), "0");
+        assert_eq!(calc("bits(-1, 99, 0)"), calc("2**100 - 1"));
+        let e = err("bits(5, 1, 2)");
+        assert!(e.msg.contains("hi must be"));
+        assert_eq!(e.span, 8..9);
+        assert!(err("bits(5, 1, -1)").msg.contains("negative"));
+        assert!(err("bits(-1, 100000000, 0)").msg.contains("digits"));
+    }
+
+    #[test]
+    fn bit_functions_check_arguments() {
+        let e = err("popcnt(2.5)");
+        assert_eq!(e.span, 7..10, "points at the bad argument");
+        assert!(e.msg.contains("popcnt needs a whole number"));
+        let e = err("rol(1, 0.5)");
+        assert_eq!(e.span, 7..10);
+        assert!(err("rol(1)").msg.contains("takes 2 arguments"));
+        assert!(err("bits(1, 2)").msg.contains("takes 3 arguments"));
+        assert!(err("clz").msg.contains("needs (…)"));
+    }
+
+    #[test]
+    fn wrap_mode() {
+        let s = |word_bits, signed| Settings {
+            word_bits,
+            signed,
+            wrap: true,
+            ..Settings::default()
+        };
+        let u8 = s(8, false);
+        let i8 = s(8, true);
+        assert_eq!(calc_with("255 + 1", &u8), "0");
+        assert_eq!(calc_with("-1", &u8), "255");
+        assert_eq!(calc_with("127 + 1", &i8), "-128");
+        assert_eq!(calc_with("0xFF", &i8), "-1");
+        assert_eq!(
+            calc_with("0xFF + 1 - 1", &u8),
+            "255",
+            "only the final result wraps"
+        );
+        assert_eq!(calc_with("2**32 + 5", &s(32, false)), "5");
+        assert_eq!(calc_with("0xFFFFFFFF * 0xFFFFFFFF", &s(32, false)), "1");
+        assert_eq!(calc_with("2**63", &s(64, true)), "-9223372036854775808");
+        assert_eq!(calc_with("-1", &s(64, false)), u64::MAX.to_string());
+        assert_eq!(
+            calc_with("bitrev(1)", &i8),
+            "-128",
+            "word functions read as signed"
+        );
+        assert_eq!(calc_with("7/2", &u8), "3.5", "non-integers are unaffected");
+        assert_eq!(
+            calc_with("300.0 * 1", &u8),
+            "44",
+            "an integer is an integer"
+        );
+        assert_eq!(calc_with("255 + 1", &Settings { wrap: false, ..u8 }), "256");
+    }
+
+    #[test]
+    fn wrap_matches_native_u32_i32() {
+        let samples = [0u32, 1, 0x7FFF_FFFF, 0x8000_0000, 0xDEAD_BEEF, u32::MAX];
+        let (u32s, i32s) = (
+            Settings {
+                word_bits: 32,
+                signed: false,
+                wrap: true,
+                ..Settings::default()
+            },
+            Settings {
+                word_bits: 32,
+                signed: true,
+                wrap: true,
+                ..Settings::default()
+            },
+        );
+        for &a in &samples {
+            for &b in &samples {
+                let src = format!("{a} * {b} + {b}");
+                let native = a.wrapping_mul(b).wrapping_add(b);
+                assert_eq!(calc_with(&src, &u32s), native.to_string());
+                assert_eq!(calc_with(&src, &i32s), (native as i32).to_string());
+            }
+        }
     }
 
     #[test]
