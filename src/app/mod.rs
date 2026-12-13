@@ -4,6 +4,7 @@ mod history_panel;
 mod input;
 mod keypad;
 mod programmer;
+mod undo;
 mod widgets;
 mod worker;
 
@@ -68,6 +69,9 @@ pub struct App {
     saved_window_size: Option<egui::Vec2>,
     /// Set after replacing the input programmatically, so typing continues at the end.
     move_cursor_to_end: bool,
+    /// The expression input's char cursor as of the last frame, for undo snapshots.
+    cursor: usize,
+    undo: undo::Undo,
 }
 
 struct Current {
@@ -140,6 +144,8 @@ impl App {
             toast: None,
             saved_window_size: None,
             move_cursor_to_end: true,
+            cursor: 0,
+            undo: undo::Undo::default(),
         };
         app.restore();
         app.evaluate();
@@ -240,9 +246,36 @@ impl App {
         self.toast(ctx, format!("Copied {what}"));
     }
 
+    /// Replace the input programmatically. Every such change is one undo step (R-67).
     fn set_input(&mut self, text: String) {
-        self.input = text;
+        if text != self.input {
+            let before = undo::Snapshot {
+                text: std::mem::replace(&mut self.input, text),
+                cursor: self.cursor,
+            };
+            self.undo.push(before);
+        }
         self.input_changed();
+    }
+
+    /// Ctrl+Z / Ctrl+Y on the expression input (R-67).
+    fn undo(&mut self, ctx: &egui::Context, redo: bool) {
+        let current = undo::Snapshot {
+            text: self.input.clone(),
+            cursor: self.cursor,
+        };
+        let state = if redo {
+            self.undo.redo(current)
+        } else {
+            self.undo.undo(current)
+        };
+        let Some(state) = state else {
+            return;
+        };
+        self.recall = None;
+        self.input = state.text;
+        self.input_changed();
+        self.set_cursor(ctx, state.cursor);
     }
 
     fn input_changed(&mut self) {
@@ -471,7 +504,15 @@ impl App {
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut copy_base = None;
         let mut word_bits = None;
+        let (mut undo, mut redo) = (false, false);
         let (enter, escape, alt_a, alt_s, alt_k, ctrl_h, up, down) = ctx.input_mut(|i| {
+            // Consumed before the text field sees them, so egui's own undo never runs: it
+            // misses programmatic changes. Ctrl+Z also matches Ctrl+Shift+Z, so redo goes first.
+            if !dialog_open {
+                redo =
+                    i.consume_key(ctrl_shift, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y);
+                undo = i.consume_key(Modifiers::COMMAND, Key::Z);
+            }
             for (key, base) in [
                 (Key::H, Base::Hex),
                 (Key::D, Base::Dec),
@@ -526,6 +567,9 @@ impl App {
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowDown),
             )
         });
+        if undo || redo {
+            self.undo(ctx, redo);
+        }
         if enter {
             self.commit();
         }

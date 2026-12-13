@@ -83,7 +83,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-64 | P1 | **Command palette** (Ctrl+K) with fuzzy search over every function, setting, and action. |
 | R-65 | P1 | **Always-on-top toggle** and **compact mode** (input + result only). |
 | R-66 | P1 | **Global hotkey** to show or hide the window from anywhere. App stays in the tray. Esc on empty input hides the window. Linux: works on X11; under Wayland, global hotkeys need the desktop's own shortcut settings, so we document that. |
-| R-67 | P1 | **Undo/redo** for input edits (Ctrl+Z / Ctrl+Y). |
+| R-67 | P1 | **Undo/redo** for input edits (Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z), including programmatic ones (keypad, history clicks, recall, bit grid, paste, commit). Typing groups into one step per word (a new step at an operator, space or paren, a switch between typing and deleting, or a pause over 1 s); every other change is a step of its own. Ctrl+Z right after Enter brings the committed expression back into the input (the step stays in history). Session only, 200 steps. |
 | R-68 | P2 | Settings UI for themes, fonts, and grouping style. |
 
 ## 6. Default keyboard map (draft)
@@ -103,7 +103,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | Ctrl+K | Command palette |
 | Ctrl+F | Search history |
 | Ctrl+T | Always on top |
-| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) | Undo / redo input edits; Ctrl+Z after Enter brings the committed expression back |
 
 ## 7. Non-functional
 

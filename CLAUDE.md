@@ -43,6 +43,7 @@ src/
     history_panel.rs  virtualised history list, row actions, prune dialog
     programmer.rs     bases, word size/signedness/wrap, bit grid, float rows
     keypad.rs    button grid that edits the input at its cursor
+    undo.rs      undo/redo stack for the input, coalescing typing into steps
     widgets.rs   palette + small shared drawing helpers
 ```
 

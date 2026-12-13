@@ -1,6 +1,6 @@
 //! The expression input line, the live result, and the toast.
 
-use super::App;
+use super::{App, undo};
 use std::time::Duration;
 
 /// How long a pasted line may take before the rest of a multi-line paste is dropped.
@@ -58,6 +58,10 @@ impl App {
         };
         let id = egui::Id::unique("expression-input");
         self.smart_paste(ui.ctx(), id);
+        let before = undo::Snapshot {
+            text: self.input.clone(),
+            cursor: self.cursor,
+        };
         let edit = egui::TextEdit::singleline(&mut self.input)
             .id(id)
             .hint_text("Type an expression…  (* 2 continues from ans)")
@@ -74,8 +78,25 @@ impl App {
             state.cursor.set_char_range(Some(CCursorRange::one(end)));
             state.store(ui.ctx(), id);
         }
+        self.cursor = egui::TextEdit::load_state(ui.ctx(), id)
+            .and_then(|s| s.cursor.char_range())
+            .map_or(self.input.chars().count(), |r| r.primary.index.into());
         if response.changed() {
             self.recall = None;
+            let after = undo::Snapshot {
+                text: self.input.clone(),
+                cursor: self.cursor,
+            };
+            // A paste is a step of its own, like any change that isn't typing.
+            let (pasted, now) = ui.input(|i| {
+                let pasted = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+                (pasted, i.time)
+            });
+            if pasted {
+                self.undo.push(before);
+            } else {
+                self.undo.typed(before, &after, now);
+            }
             self.input_changed();
         }
 
@@ -188,6 +209,18 @@ impl App {
             }
         }
         self.toast(ctx, format!("Ran {total} lines as steps"));
+    }
+
+    /// Put the expression input's cursor at a char index.
+    pub(super) fn set_cursor(&mut self, ctx: &egui::Context, index: usize) {
+        self.move_cursor_to_end = false;
+        self.cursor = index;
+        let id = egui::Id::unique("expression-input");
+        if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+            let cursor = CCursor::new(index);
+            state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+            state.store(ctx, id);
+        }
     }
 
     pub(super) fn draw_toast(&mut self, ctx: &egui::Context) {
