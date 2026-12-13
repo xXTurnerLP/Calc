@@ -40,7 +40,10 @@ impl App {
         });
         ui.add_space(4.0);
 
-        let err_span = self.error.as_ref().map(|e| e.span.clone());
+        // While evaluating, the error belongs to earlier input: don't mark the new text with it.
+        let err_span = (!self.evaluating)
+            .then(|| self.error.as_ref().map(|e| e.span.clone()))
+            .flatten();
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
             ui.fonts_mut(|f| f.layout_job(highlight(buf.as_str(), err_span.as_ref(), ui)))
         };
@@ -67,7 +70,7 @@ impl App {
         }
 
         if let Some((value, text)) = &self.preview {
-            let color = if self.error.is_some() {
+            let color = if self.error.is_some() || self.evaluating {
                 DIM
             } else {
                 ui.visuals().strong_text_color()
@@ -100,7 +103,12 @@ impl App {
                 self.copy(&ctx, &full, "result");
             }
         }
-        if let Some(e) = &self.error {
+        if self.evaluating {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0).color(DIM));
+                ui.label(RichText::new("computing…").color(DIM));
+            });
+        } else if let Some(e) = &self.error {
             ui.label(RichText::new(&e.msg).color(ERROR));
         }
     }

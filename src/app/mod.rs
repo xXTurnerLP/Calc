@@ -4,14 +4,19 @@ mod history_panel;
 mod input;
 mod programmer;
 mod widgets;
+mod worker;
 
 use crate::engine::{self, AngleUnit, Settings, Value};
 use crate::history::{self, History, NewStep, Step};
 use eframe::egui::{self, Key, Modifiers};
 use std::collections::HashMap;
+use std::time::Duration;
 
 pub const WINDOW_SIZE_KEY: &str = "window_size";
 const PAGE_SIZE: usize = 64;
+/// How long a frame waits for a result before showing "computing…". Almost every result
+/// arrives well within this, so the preview updates in the same frame without flicker.
+const FAST_RESULT: Duration = Duration::from_millis(15);
 
 pub struct App {
     db: History,
@@ -25,6 +30,14 @@ pub struct App {
     /// incomplete or wrong, so the result never flickers away while typing.
     preview: Option<(Value, String)>,
     error: Option<engine::Error>,
+    /// Evaluates the input off the UI thread (R-10).
+    worker: worker::Worker,
+    /// The worker has the current input and its result isn't in yet. `preview` and `error`
+    /// still describe an earlier input.
+    evaluating: bool,
+    /// Enter was pressed while evaluating: commit as soon as the result arrives. Any newer
+    /// evaluation clears it, so a result for other input is never committed.
+    commit_when_ready: bool,
     history: HistoryView,
     /// Row being shown while walking history with Up/Down (R-48).
     recall: Option<usize>,
@@ -86,6 +99,7 @@ impl HistoryView {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, db: History, db_warning: Option<String>) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        let ctx = cc.egui_ctx.clone();
         let mut app = Self {
             db,
             db_warning,
@@ -94,6 +108,9 @@ impl App {
             current: None,
             preview: None,
             error: None,
+            worker: worker::Worker::spawn(move || ctx.request_repaint()),
+            evaluating: false,
+            commit_when_ready: false,
             history: HistoryView::default(),
             recall: None,
             show_history: true,
@@ -198,23 +215,46 @@ impl App {
     }
 
     fn evaluate(&mut self) {
+        self.commit_when_ready = false;
         if self.input.trim().is_empty() {
+            self.worker.cancel();
+            self.evaluating = false;
             self.preview = None;
             self.error = None;
             return;
         }
         let ans = self.current.as_ref().map(|c| &c.value);
-        match engine::eval(&self.input, ans, &self.settings) {
-            Ok(v) => {
-                let text = engine::decimal(&v, self.settings.digits);
-                self.preview = Some((v, text));
+        self.worker.request(&self.input, ans, &self.settings);
+        self.evaluating = true;
+        self.take_result(FAST_RESULT);
+    }
+
+    /// Apply the worker's result for the current input if it arrives within `wait`.
+    fn take_result(&mut self, wait: Duration) {
+        if !self.evaluating {
+            return;
+        }
+        let Some(outcome) = self.worker.result(wait) else {
+            return;
+        };
+        self.evaluating = false;
+        match outcome {
+            Ok(preview) => {
+                self.preview = Some(preview);
                 self.error = None;
             }
             Err(e) => self.error = Some(e),
         }
+        if std::mem::take(&mut self.commit_when_ready) {
+            self.commit();
+        }
     }
 
     fn commit(&mut self) {
+        if self.evaluating {
+            self.commit_when_ready = true;
+            return;
+        }
         if self.error.is_some() {
             return;
         }
@@ -431,6 +471,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.take_result(Duration::ZERO);
         self.shortcuts(&ctx);
         self.remember_window_size(&ctx);
 
