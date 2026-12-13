@@ -66,7 +66,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-42 | P0 | **Fork from anywhere.** Selecting a step either *continues from its result* (the next step's parent is that step) or *loads its expression for editing*. History is a tree, and branches are shown with a light indent/graph marker. |
 | R-43 | P0 | **Chains are readable.** A chained step also shows its full expression (`(5+3)*2`), so a chain can be copied as one formula. |
 | R-44 | P0 | **Scales to 1M+ entries.** The list is virtualised and loaded in pages, with no slowdown as history grows. |
-| R-45 | P0 | **Pruning is manual or opt-in, never automatic by default.** Options: delete older than X days, keep the last N, or delete a selection. Pinned steps are never pruned. The current database size is shown. |
+| R-45 | P0 | **Pruning is manual or opt-in, never automatic by default.** Options: delete older than X days, keep the last N, or delete a selection. Pinned steps are never pruned. The current database size is shown. **Selection:** Ctrl+click toggles a row, Shift+click selects the rows from the last Ctrl+clicked one (by position in the list as shown, so it works on search results); neither continues from the step. Plain click and double-click keep their meaning and leave the selection alone. Selected rows are highlighted and the header shows "N selected · Delete… · Clear". Delete… (or "Delete N selected…" in a selected row's context menu) asks "Delete N steps? This can't be undone." and says how many pinned steps are kept; pinned steps are skipped. Deleting is one transaction; children of deleted steps lose their parent link. Esc clears the selection, and so does changing the search text or deleting anything. The selection is by step id, so it survives reloads and new commits. |
 | R-46 | P1 | **Search** history (expression, result, note) with Ctrl+F. |
 | R-47 | P1 | **Pin/star** steps and **attach a note** to any step. |
 | R-48 | P1 | **Shell-style recall.** With the input empty, Up/Down walks recent expressions. |
@@ -77,7 +77,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | ID | Pri | Requirement |
 |----|-----|-------------|
 | R-60 | P0 | **Dark theme**, modern and dense but not cramped, with a monospace font for numbers and expressions. Light theme is P2. |
-| R-61 | P0 | **Restore state** on start: window size and position, panel layout, toggles, and the unfinished input line. |
+| R-61 | P0 | **Restore state** on start: window size and position, panel layout, toggles, and the unfinished input line. The window's normal size, outer position and maximized state are saved as they change, but not while minimized, while maximized (size and position keep the normal geometry to return to), in compact mode or during a compact switch. A saved position is used only if it is sane (both coordinates within −10000…20000 points; negatives are other monitors). Once the window exists, before it is shown, it is checked against the connected monitors: if less than half of it, or not enough of its top edge to grab, is on a monitor (e.g. that monitor was unplugged), it moves the shortest distance onto the monitor it overlaps most, else the primary. Leaving compact mode restores the normal size but not maximized. |
 | R-62 | P0 | **Responsive layout:** wide = input/result + programmer panel + keypad + history side by side; narrow = panels collapse into a stack or drawer. Rules: history is a left side panel when the window is ≥ 720 px wide (shown per the saved Ctrl+H choice); narrower, it hides, and Ctrl+H opens it as a bottom panel for that session only. The keypad is a fixed right side panel when the centre keeps ≥ 360 px next to it, otherwise it goes below the programmer panel. Everything stays usable at the 360×240 minimum (vertical scroll). |
 | R-63 | P0 | **Keypad.** Mouse-usable buttons cover digits, operators, scientific functions, and bit operations, each with a shortcut tooltip. Buttons edit the input line at its cursor (never a mode); function keys insert `name(` and wrap a selection; = commits like Enter. Shown/hidden with Alt+K. |
 | R-64 | P1 | **Command palette** (Ctrl+K) with fuzzy search over every function, setting, and action. Lists every action (with its shortcut, if any), every function (inserts `name(` at the cursor, wrapping a selection, like the keypad) and the constants pi, e, tau. Matching is a case-insensitive subsequence of the name, ranking prefixes, then contiguous matches, then word starts (`ts` finds Toggle signed); a description containing the query matches last (`root` finds sqrt). Up/Down select, Enter or a click runs and closes, Esc or a click outside closes; the expression input keeps its text and cursor. |
@@ -91,7 +91,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | Key | Action |
 |-----|--------|
 | Enter | Commit step |
-| Esc | Clear input; if already empty, hide the window (only when the global hotkey is registered, so it can come back) |
+| Esc | Clear the history selection if there is one; else clear input; if already empty, hide the window (only when the global hotkey is registered, so it can come back) |
 | Win+Alt+C (global) | Show / hide the window from any app |
 | Up / Down (empty input) | Recall history |
 | Ctrl+C (no selection) | Copy result |

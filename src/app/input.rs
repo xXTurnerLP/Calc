@@ -76,6 +76,7 @@ impl App {
         // Focus before the field runs, so keys typed in the first frame after a dialog or the
         // palette closes land in the input instead of being dropped.
         let elsewhere = self.panel.note.is_some()
+            || self.panel.delete.is_some()
             || super::history_panel::search_focused(ui.ctx())
             || super::programmer::editing_row(ui.ctx());
         if self.prune.is_none() && self.palette.is_none() && !elsewhere {

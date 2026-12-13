@@ -20,7 +20,6 @@ use eframe::egui::{self, Key, Modifiers};
 use std::collections::HashMap;
 use std::time::Duration;
 
-pub const WINDOW_SIZE_KEY: &str = "window_size";
 const PAGE_SIZE: usize = 64;
 /// How long a frame waits for a result before showing "computing…". Almost every result
 /// arrives well within this, so the preview updates in the same frame without flicker.
@@ -84,7 +83,6 @@ pub struct App {
     panel: history_panel::Panel,
     /// A short confirmation like "Copied hex", shown until the given time.
     toast: Option<(String, f64)>,
-    saved_window_size: Option<egui::Vec2>,
     /// Set after replacing the input programmatically, so typing continues at the end.
     move_cursor_to_end: bool,
     /// The expression input's char cursor as of the last frame, for undo snapshots.
@@ -179,14 +177,13 @@ impl App {
             palette: None,
             panel: history_panel::Panel::default(),
             toast: None,
-            saved_window_size: None,
             move_cursor_to_end: true,
             cursor: 0,
             undo: undo::Undo::default(),
             window: window::WindowState::default(),
         };
         app.restore();
-        app.restore_window(&cc.egui_ctx);
+        app.restore_window(cc);
         app.evaluate();
         app
     }
@@ -559,17 +556,6 @@ impl App {
         self.save_state("show_keypad", if self.show_keypad { "1" } else { "0" });
     }
 
-    fn remember_window_size(&mut self, ctx: &egui::Context) {
-        let Some(rect) = ctx.input(|i| i.viewport().inner_rect) else {
-            return;
-        };
-        let size = rect.size();
-        if self.saved_window_size != Some(size) && self.may_save_window_size(size) {
-            self.saved_window_size = Some(size);
-            self.save_state(WINDOW_SIZE_KEY, &format!("{},{}", size.x, size.y));
-        }
-    }
-
     /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use programmer::Base;
@@ -578,6 +564,7 @@ impl App {
         let dialog_open = self.prune.is_some()
             || self.palette.is_some()
             || self.panel.note.is_some()
+            || self.panel.delete.is_some()
             || editing_row;
         let searching = history_panel::search_focused(ctx) || self.panel.had_focus;
         let browsing = !searching && (self.input.is_empty() || self.recall.is_some());
@@ -662,6 +649,8 @@ impl App {
             self.end_search(ctx, escape);
         } else if enter {
             self.commit();
+        } else if escape && !self.panel.selected.is_empty() {
+            self.clear_selection();
         } else if escape && self.esc_hides() {
             window::hide(ctx);
         } else if escape {
@@ -713,7 +702,7 @@ impl eframe::App for App {
         }
         self.shortcuts(&ctx);
         self.window_shortcuts(&ctx);
-        self.remember_window_size(&ctx);
+        self.remember_window(&ctx);
 
         if let Some(warning) = &self.db_warning {
             egui::Panel::top("warning").show(ui, |ui| {
@@ -785,6 +774,7 @@ impl eframe::App for App {
                 });
         });
         self.prune_dialog(&ctx);
+        self.delete_dialog(&ctx);
         self.palette_dialog(&ctx);
         self.note_dialog(&ctx);
         self.draw_toast(&ctx);

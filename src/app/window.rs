@@ -4,12 +4,25 @@
 use super::App;
 use super::widgets::mono;
 use crate::history::History;
-use eframe::egui::{self, Key, Modifiers, RichText, Vec2, ViewportCommand, WindowLevel};
+use eframe::egui::{
+    self, Key, Modifiers, Pos2, Rect, RichText, Vec2, ViewportCommand, WindowLevel, pos2, vec2,
+};
 use global_hotkey::hotkey::{self, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+const SIZE_KEY: &str = "window_size";
+/// The outer top-left corner, in points.
+const POS_KEY: &str = "window_pos";
+const MAXIMIZED_KEY: &str = "window_maximized";
+/// A saved position outside this range (points, both axes) is ignored. Negative is fine:
+/// monitors left of or above the primary have negative coordinates on Windows.
+const SANE_POS: RangeInclusive<f32> = -10_000.0..=20_000.0;
+/// At least this much of the window's top edge (physical pixels: about a title bar high and
+/// wide enough to grab) must be on a monitor, or the window is moved back on screen.
+const GRAB_SIZE: [f32; 2] = [100.0, 30.0];
 const DEFAULT_SIZE: [f32; 2] = [900.0, 600.0];
 const MIN_SIZE: [f32; 2] = [360.0, 240.0];
 /// Fits the header row, the input, the result and one more line (fraction or error).
@@ -35,6 +48,10 @@ pub struct WindowState {
     /// size isn't saved: a frame may still show the compact size (resizing is async on X11).
     restoring: Option<Vec2>,
     hotkey: Option<Hotkey>,
+    /// What was last written to the database, so each frame only writes changes.
+    saved_size: Option<Vec2>,
+    saved_pos: Option<Pos2>,
+    saved_maximized: Option<bool>,
 }
 
 /// Holding the manager keeps the hotkey registered.
@@ -86,8 +103,14 @@ pub fn viewport(db: &History) -> egui::ViewportBuilder {
             .with_min_inner_size(COMPACT_MIN_SIZE)
     } else {
         builder
-            .with_inner_size(saved_size(&state(super::WINDOW_SIZE_KEY)))
+            .with_inner_size(saved_size(&state(SIZE_KEY)))
             .with_min_inner_size(MIN_SIZE)
+            .with_maximized(state(MAXIMIZED_KEY).as_deref() == Some("1"))
+    };
+    // Checked against the actual monitors once the window exists (`restore_window`).
+    let builder = match state(POS_KEY).as_deref().and_then(saved_pos) {
+        Some(pos) => builder.with_position(pos),
+        None => builder,
     };
     if state("on_top").as_deref() == Some("1") {
         builder.with_always_on_top()
@@ -103,19 +126,96 @@ pub(super) fn hide(ctx: &egui::Context) {
 fn saved_size(saved: &Option<String>) -> [f32; 2] {
     saved
         .as_deref()
-        .and_then(parse_size)
+        .and_then(parse_pair)
         .unwrap_or(DEFAULT_SIZE)
 }
 
-fn parse_size(s: &str) -> Option<[f32; 2]> {
-    let (w, h) = s.split_once(',')?;
-    Some([w.parse().ok()?, h.parse().ok()?])
+fn saved_pos(saved: &str) -> Option<Pos2> {
+    let [x, y] = parse_pair(saved)?;
+    (SANE_POS.contains(&x) && SANE_POS.contains(&y)).then(|| pos2(x, y))
+}
+
+fn parse_pair(s: &str) -> Option<[f32; 2]> {
+    let (a, b) = s.split_once(',')?;
+    Some([a.parse().ok()?, b.parse().ok()?])
+}
+
+fn px_rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
+    Rect::from_min_size(pos2(x as f32, y as f32), vec2(width as f32, height as f32))
+}
+
+/// Where to move `window` so the user can see it and grab its title bar, or None if it's fine
+/// where it is: mostly on the monitors, with part of its top edge on one. It goes to the
+/// monitor it overlaps most, else the primary one, and only as far as needed.
+fn move_on_screen(window: Rect, monitors: &[Rect], primary: Option<Rect>) -> Option<Pos2> {
+    let overlap = |m: &Rect, r: Rect| {
+        if m.intersects(r) {
+            m.intersect(r).area()
+        } else {
+            0.0
+        }
+    };
+    let visible: f32 = monitors.iter().map(|m| overlap(m, window)).sum();
+    let top = Rect::from_min_size(window.min, vec2(window.width(), GRAB_SIZE[1]));
+    let grab = GRAB_SIZE[0].min(window.width()) * GRAB_SIZE[1];
+    let grabbable = monitors.iter().any(|m| overlap(m, top) >= grab);
+    if monitors.is_empty() || (grabbable && visible >= window.area() / 2.0) {
+        return None;
+    }
+    let target = monitors
+        .iter()
+        .copied()
+        .filter(|m| overlap(m, window) > 0.0)
+        .max_by(|a, b| overlap(a, window).total_cmp(&overlap(b, window)))
+        .or(primary)
+        .unwrap_or(monitors[0]);
+    // A window larger than the monitor keeps its top-left corner on it.
+    let clamp = |v: f32, lo: f32, hi: f32| v.clamp(lo, hi.max(lo));
+    Some(pos2(
+        clamp(window.min.x, target.min.x, target.max.x - window.width()),
+        clamp(window.min.y, target.min.y, target.max.y - window.height()),
+    ))
 }
 
 impl App {
-    /// The window was already created as saved (see [`viewport`]): only the fields are read.
+    /// The window was already created as saved (see [`viewport`]): only the fields are read,
+    /// and a window left on a monitor that's gone is moved back.
     /// Runs on the event loop thread, which Windows needs for the hotkey.
-    pub(super) fn restore_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn restore_window(&mut self, cc: &eframe::CreationContext<'_>) {
+        let ctx = &cc.egui_ctx;
+        // Monitors can only be listed once the window exists, which it does now. Before
+        // the first frame, so the window never shows up off screen.
+        if let Some(window) = cc.winit_window()
+            && !window.is_maximized()
+            && let Ok(mut pos) = window.outer_position()
+        {
+            let size = window.outer_size();
+            let monitors: Vec<Rect> = window
+                .available_monitors()
+                .map(|m| {
+                    px_rect(
+                        m.position().x,
+                        m.position().y,
+                        m.size().width,
+                        m.size().height,
+                    )
+                })
+                .collect();
+            let primary = window.primary_monitor().map(|m| {
+                px_rect(
+                    m.position().x,
+                    m.position().y,
+                    m.size().width,
+                    m.size().height,
+                )
+            });
+            let current = px_rect(pos.x, pos.y, size.width, size.height);
+            if let Some(to) = move_on_screen(current, &monitors, primary) {
+                // `pos` is winit's own position type, reused so this crate needn't name it.
+                (pos.x, pos.y) = (to.x as i32, to.y as i32);
+                window.set_outer_position(pos);
+            }
+        }
         // Said once at startup, and long enough to read: otherwise Esc silently stops hiding.
         self.window.hotkey = Hotkey::register(ctx).unwrap_or_else(|msg| {
             self.toast = Some((msg, ctx.input(|i| i.time) + 6.0));
@@ -238,6 +338,42 @@ impl App {
         }
     }
 
+    /// Save the normal window geometry and the maximized state as they change (R-61).
+    pub(super) fn remember_window(&mut self, ctx: &egui::Context) {
+        let (inner, outer, maximized, minimized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.outer_rect, v.maximized, v.minimized)
+        });
+        // Windows parks a minimized window at (-32000, -32000).
+        let Some(inner) = inner.filter(|_| minimized != Some(true)) else {
+            return;
+        };
+        let size = inner.size();
+        if !self.may_save_window_size(size) {
+            return;
+        }
+        if let Some(maximized) = maximized
+            && self.window.saved_maximized != Some(maximized)
+        {
+            self.window.saved_maximized = Some(maximized);
+            self.save_state(MAXIMIZED_KEY, if maximized { "1" } else { "0" });
+        }
+        // A maximized window has the monitor's geometry: keep the normal one to return to.
+        if maximized == Some(true) {
+            return;
+        }
+        if self.window.saved_size != Some(size) {
+            self.window.saved_size = Some(size);
+            self.save_state(SIZE_KEY, &format!("{},{}", size.x, size.y));
+        }
+        if let Some(pos) = outer.map(|r| r.min)
+            && self.window.saved_pos != Some(pos)
+        {
+            self.window.saved_pos = Some(pos);
+            self.save_state(POS_KEY, &format!("{},{}", pos.x, pos.y));
+        }
+    }
+
     pub(super) fn apply_window(&mut self, ctx: &egui::Context) {
         let w = &mut self.window;
         if w.on_top != w.applied_on_top {
@@ -258,7 +394,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(COMPACT_SIZE.into()));
             } else {
                 // The normal size was saved before entering compact mode, and not since.
-                let saved = self.db.state(super::WINDOW_SIZE_KEY);
+                let saved = self.db.state(SIZE_KEY);
                 let size = Vec2::from(saved_size(&self.check(saved).flatten()));
                 self.window.restoring = Some(size);
                 ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(MIN_SIZE.into()));
@@ -274,10 +410,74 @@ mod tests {
 
     #[test]
     fn sizes_parse() {
-        assert_eq!(parse_size("900,600.5"), Some([900.0, 600.5]));
-        assert_eq!(parse_size("900"), None);
-        assert_eq!(parse_size("a,1"), None);
+        assert_eq!(parse_pair("900,600.5"), Some([900.0, 600.5]));
+        assert_eq!(parse_pair("900"), None);
+        assert_eq!(parse_pair("a,1"), None);
         assert_eq!(saved_size(&None), DEFAULT_SIZE);
+    }
+
+    #[test]
+    fn saved_positions_must_be_sane() {
+        assert_eq!(saved_pos("100,50"), Some(pos2(100.0, 50.0)));
+        assert_eq!(
+            saved_pos("-1920,-200"),
+            Some(pos2(-1920.0, -200.0)),
+            "a monitor left of and above the primary"
+        );
+        assert_eq!(saved_pos("-32000,-32000"), None, "minimized on Windows");
+        assert_eq!(saved_pos("100,1e9"), None);
+        assert_eq!(saved_pos("NaN,0"), None);
+        assert_eq!(saved_pos("inf,0"), None);
+        assert_eq!(saved_pos("100"), None);
+    }
+
+    #[test]
+    fn windows_are_moved_back_on_screen() {
+        let primary = px_rect(0, 0, 1920, 1080);
+        let left = px_rect(-2560, -200, 2560, 1440);
+        let both = [primary, left];
+        let at = |x, y| px_rect(x, y, 800, 600);
+        // On a monitor, partly across two, or slightly over an edge: stays.
+        assert_eq!(move_on_screen(at(100, 100), &both, Some(primary)), None);
+        assert_eq!(move_on_screen(at(-2000, 0), &both, Some(primary)), None);
+        assert_eq!(move_on_screen(at(-400, 100), &both, Some(primary)), None);
+        assert_eq!(move_on_screen(at(-7, 0), &[primary], Some(primary)), None);
+        assert_eq!(move_on_screen(at(1300, 500), &[primary], None), None);
+        // The left monitor is gone: onto the primary, which it overlaps most.
+        assert_eq!(
+            move_on_screen(at(-700, 100), &[primary], Some(primary)),
+            Some(pos2(0.0, 100.0))
+        );
+        // Two thirds off the right edge.
+        assert_eq!(
+            move_on_screen(at(1500, 700), &[primary], None),
+            Some(pos2(1120.0, 480.0))
+        );
+        // Nowhere near any monitor: the primary, as close as possible to where it was.
+        assert_eq!(
+            move_on_screen(at(-2000, 300), &[primary], Some(primary)),
+            Some(pos2(0.0, 300.0))
+        );
+        assert_eq!(
+            move_on_screen(at(5000, 5000), &both, Some(primary)),
+            Some(pos2(1120.0, 480.0))
+        );
+        assert_eq!(
+            move_on_screen(at(5000, 5000), &both, None),
+            Some(pos2(1120.0, 480.0)),
+            "no primary known: the first monitor"
+        );
+        // Title bar above the top of the screen, though most of the window shows.
+        assert_eq!(
+            move_on_screen(at(100, -40), &[primary], Some(primary)),
+            Some(pos2(100.0, 0.0))
+        );
+        // Larger than the monitor: its top-left corner goes on it.
+        assert_eq!(
+            move_on_screen(px_rect(-3000, 50, 2500, 1200), &[primary], Some(primary)),
+            Some(pos2(0.0, 0.0))
+        );
+        assert_eq!(move_on_screen(at(5000, 5000), &[], None), None);
     }
 
     #[test]
