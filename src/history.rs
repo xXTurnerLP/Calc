@@ -164,6 +164,15 @@ impl History {
         Ok(())
     }
 
+    /// Attach a note to a step (R-47). Blank text removes it.
+    pub fn set_note(&self, id: i64, note: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE steps SET note = ?1 WHERE id = ?2",
+            params![note.trim(), id],
+        )?;
+        Ok(())
+    }
+
     pub fn delete(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM steps WHERE id = ?1", [id])?;
         Ok(())
@@ -347,6 +356,17 @@ mod tests {
             0,
             "explicit delete removes pinned steps too"
         );
+    }
+
+    #[test]
+    fn notes_are_trimmed_and_blank_removes() {
+        let h = History::open_in_memory().unwrap();
+        let a = add(&h, None, "1");
+        assert_eq!(h.get(a).unwrap().unwrap().note, "");
+        h.set_note(a, "  page size \"quoted\"  ").unwrap();
+        assert_eq!(h.get(a).unwrap().unwrap().note, "page size \"quoted\"");
+        h.set_note(a, "   ").unwrap();
+        assert_eq!(h.get(a).unwrap().unwrap().note, "");
     }
 
     #[test]

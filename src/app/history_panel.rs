@@ -14,6 +14,13 @@ enum RowAction {
     Pin(i64, bool),
     Delete(i64),
     Copy(String, &'static str),
+    Note(Step),
+}
+
+#[derive(Default)]
+pub struct Panel {
+    /// The note being edited: step id and text (R-47).
+    pub note: Option<(i64, String)>,
 }
 
 pub struct PruneDialog {
@@ -89,6 +96,7 @@ impl App {
                 self.after_delete();
             }
             Some(RowAction::Copy(text, what)) => self.copy(&ctx, &text, what),
+            Some(RowAction::Note(step)) => self.panel.note = Some((step.id, step.note)),
             None => {}
         }
     }
@@ -103,6 +111,42 @@ impl App {
             }
         }
         self.reload_history();
+    }
+
+    /// A one-line note editor: Enter saves, Esc cancels, saving blank text removes the note.
+    pub(super) fn note_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, text)) = &mut self.panel.note else {
+            return;
+        };
+        let id = *id;
+        let mut save = false;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("note")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(format!("Note for step #{id}")).strong());
+            let edit = egui::TextEdit::singleline(text)
+                .hint_text("Empty removes the note")
+                .desired_width(f32::INFINITY);
+            let response = ui.add(edit);
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save = true;
+            } else if !response.lost_focus() {
+                response.request_focus();
+            }
+            ui.horizontal(|ui| {
+                save |= ui.button("Save").clicked();
+                close |= ui.button("Cancel").clicked();
+            });
+        });
+        if save {
+            let r = self.db.set_note(id, text);
+            self.check(r);
+            self.reload_history();
+            close = true;
+        }
+        if close || modal.should_close() {
+            self.panel.note = None;
+        }
     }
 
     pub(super) fn prune_dialog(&mut self, ctx: &egui::Context) {
@@ -227,11 +271,19 @@ fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option
         let expr = RichText::new(&step.full_expr).font(mono(13.0)).color(DIM);
         ui.add(egui::Label::new(expr).truncate().selectable(false));
     });
-    child.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+    // The note shares the result's line, so every row keeps the same height (R-44).
+    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let result = RichText::new(shorten(&step.result))
             .font(mono(16.0))
             .color(ui.visuals().text_color());
         ui.add(egui::Label::new(result).truncate().selectable(false));
+        if !step.note.is_empty() {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let note = RichText::new(&step.note).italics().size(12.0).color(DIM);
+                // Truncated labels show the whole note on hover.
+                ui.add(egui::Label::new(note).truncate().selectable(false));
+            });
+        }
     });
 
     let response = response.on_hover_text_at_pointer(
@@ -249,6 +301,15 @@ fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option
         }
         if ui.button("Edit expression").clicked() {
             action = Some(RowAction::Edit(step.clone()));
+        }
+        ui.separator();
+        let note = if step.note.is_empty() {
+            "Add note…"
+        } else {
+            "Edit note…"
+        };
+        if ui.button(note).clicked() {
+            action = Some(RowAction::Note(step.clone()));
         }
         ui.separator();
         if ui.button("Copy result").clicked() {

@@ -63,6 +63,8 @@ pub struct App {
     /// While dragging across the bit grid: the state being painted onto each bit.
     bit_drag: Option<bool>,
     prune: Option<history_panel::PruneDialog>,
+    /// History panel state: the note editor (R-47).
+    panel: history_panel::Panel,
     /// A short confirmation like "Copied hex", shown until the given time.
     toast: Option<(String, f64)>,
     saved_window_size: Option<egui::Vec2>,
@@ -137,6 +139,7 @@ impl App {
             float_bits: false,
             bit_drag: None,
             prune: None,
+            panel: history_panel::Panel::default(),
             toast: None,
             saved_window_size: None,
             move_cursor_to_end: true,
@@ -477,7 +480,7 @@ impl App {
     /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use programmer::Base;
-        let dialog_open = self.prune.is_some();
+        let dialog_open = self.prune.is_some() || self.panel.note.is_some();
         let browsing = self.input.is_empty() || self.recall.is_some();
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut copy_base = None;
@@ -639,6 +642,7 @@ impl eframe::App for App {
                 });
         });
         self.prune_dialog(&ctx);
+        self.note_dialog(&ctx);
         self.draw_toast(&ctx);
     }
 }
