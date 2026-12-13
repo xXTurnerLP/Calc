@@ -149,6 +149,10 @@ impl HistoryView {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, db: History, db_warning: Option<String>) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        // A blinking cursor repaints twice a second forever; a solid one lets an idle window
+        // use no CPU at all (N-3).
+        cc.egui_ctx
+            .all_styles_mut(|s| s.visuals.text_cursor.blink = false);
         let ctx = cc.egui_ctx.clone();
         let mut app = Self {
             db,
@@ -380,6 +384,16 @@ impl App {
     }
 
     /// Evaluate the current input despite its size, and commit it when done if `commit` (R-10).
+    /// Enter, or the keypad's "=": commit, or on a huge-result prompt compute anyway and then
+    /// commit (R-10).
+    fn enter(&mut self) {
+        if self.too_large().is_some() {
+            self.compute_anyway(true);
+        } else {
+            self.commit();
+        }
+    }
+
     fn compute_anyway(&mut self, commit: bool) {
         if self.too_large().is_none() {
             return;
@@ -702,10 +716,10 @@ impl App {
         }
         if searching && (enter || escape) {
             self.end_search(ctx, escape);
-        } else if ctrl_enter || (enter && self.too_large().is_some()) {
-            self.compute_anyway(enter);
+        } else if ctrl_enter {
+            self.compute_anyway(false);
         } else if enter {
-            self.commit();
+            self.enter();
         } else if escape && !self.panel.selected.is_empty() {
             self.clear_selection();
         } else if escape && self.esc_hides() {

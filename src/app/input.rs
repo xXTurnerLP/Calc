@@ -44,7 +44,7 @@ impl App {
             }
             if let Some(c) = &self.current {
                 // The value is what `* 2` will use; where it came from is one hover away.
-                let value = ans_text(&c.value);
+                let value = brief(&c.value, 16);
                 let text = RichText::new(format!("ans = {value}"))
                     .font(mono(12.0))
                     .color(DIM);
@@ -299,15 +299,16 @@ impl App {
     }
 }
 
-/// `ans` for the header. A huge integer (R-10) shows its size instead: writing out a million
-/// digits takes a fifth of a second, far too slow for every frame.
-fn ans_text(v: &Value) -> String {
+/// A value for a label redrawn every frame (the `ans` header, variables, the palette), to
+/// `digits` significant digits. A huge integer (R-10) shows its size instead: writing out a
+/// million digits takes a fifth of a second, far too slow for every frame.
+pub(super) fn brief(v: &Value, digits: usize) -> String {
     match v {
         Value::Exact(r) if r.is_int() && r.numerator().log2_est() > 3400.0 => {
             let digits = (f64::from(r.numerator().log2_est()) * std::f64::consts::LOG10_2) as u64;
             format!("({} digits)", engine::group(&digits.to_string(), 3, ','))
         }
-        _ => shorten(&engine::decimal(v, 16)),
+        _ => shorten(&engine::decimal(v, digits)),
     }
 }
 

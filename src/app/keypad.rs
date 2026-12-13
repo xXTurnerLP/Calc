@@ -179,7 +179,7 @@ impl App {
                 self.recall = None;
                 self.set_input(String::new());
             }
-            Act::Commit => self.commit(),
+            Act::Commit => self.enter(),
         }
         // The expression line may already have been drawn this frame.
         ctx.request_repaint();

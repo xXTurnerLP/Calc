@@ -4,7 +4,6 @@
 use super::App;
 use super::keypad::insert;
 use super::widgets::{ACCENT, DIM, WARN, mono, shorten};
-use crate::engine;
 use eframe::egui::{
     self, Align, Layout, RichText, Sense, Stroke, TextFormat, collapsing_header::CollapsingState,
     text::LayoutJob,
@@ -27,7 +26,7 @@ impl App {
         let mut vars: Vec<(&String, String)> = self
             .vars
             .iter()
-            .map(|(name, v)| (name, engine::decimal(v, self.settings.digits)))
+            .map(|(name, v)| (name, super::input::brief(v, self.settings.digits)))
             .collect();
         vars.sort();
 

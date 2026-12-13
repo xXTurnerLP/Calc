@@ -4,7 +4,7 @@
 use super::App;
 use super::programmer::Base;
 use super::widgets::{DIM, mono};
-use crate::engine::{FUNCTIONS, decimal};
+use crate::engine::FUNCTIONS;
 use crate::history::Export;
 use eframe::egui::{self, Key, Modifiers, Sense};
 
@@ -219,7 +219,7 @@ impl App {
         let mut vars: Vec<(String, String)> = self
             .vars
             .iter()
-            .map(|(name, v)| (name.clone(), decimal(v, 16)))
+            .map(|(name, v)| (name.clone(), super::input::brief(v, 16)))
             .collect();
         vars.sort();
         let shown = filter(entries(&vars), &palette.query);
