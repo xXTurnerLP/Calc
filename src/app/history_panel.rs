@@ -1,9 +1,10 @@
-//! The history list (R-40..R-48) and the prune dialog (R-45).
+//! The history list (R-40..R-48), the prune dialog and deleting a selection (R-45).
 
 use super::App;
 use super::widgets::{ACCENT, DIM, WARN, mono, shorten};
 use crate::history::{self, History, Step};
 use eframe::egui::{self, RichText, Sense, Stroke};
+use std::collections::BTreeSet;
 use std::sync::mpsc;
 
 /// History rows have a fixed height so the list can be virtualised (R-44).
@@ -16,6 +17,11 @@ enum RowAction {
     Delete(i64),
     Copy(String, &'static str),
     Note(Step),
+    /// Ctrl+click: add or remove this row from the selection.
+    Toggle(i64),
+    /// Shift+click: select the rows from the anchor to this one.
+    SelectTo,
+    DeleteSelected,
 }
 
 #[derive(Default)]
@@ -28,6 +34,20 @@ pub struct Panel {
     /// The search box had focus at the end of the last frame. egui drops focus on Escape
     /// before our shortcuts run, so this is how Esc there still clears the search.
     pub had_focus: bool,
+    /// Steps picked with Ctrl/Shift+click (R-45). By id, so reloads and paging keep it.
+    pub selected: BTreeSet<i64>,
+    /// The row Shift+click selects from: the last row Ctrl+clicked. A row index in the
+    /// current list, so it's dropped whenever rows can move (search change, delete).
+    anchor: Option<usize>,
+    /// Deleting the selection, waiting for confirmation.
+    pub delete: Option<DeleteDialog>,
+}
+
+pub struct DeleteDialog {
+    ids: Vec<i64>,
+    /// How many of `ids` are pinned, and so kept.
+    pinned: usize,
+    focused: bool,
 }
 
 pub struct PruneDialog {
@@ -70,7 +90,45 @@ impl App {
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
         if clear && !self.history.filter.is_empty() {
             self.history.filter.clear();
+            self.clear_selection();
             self.search_history();
+        }
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.panel.selected.clear();
+        self.panel.anchor = None;
+    }
+
+    fn toggle_selected(&mut self, row: usize, id: i64) {
+        if !self.panel.selected.remove(&id) {
+            self.panel.selected.insert(id);
+        }
+        self.panel.anchor = Some(row);
+    }
+
+    /// Select the rows from the anchor to `row`, replacing the selection, like a file list.
+    fn select_to(&mut self, row: usize) {
+        let anchor = *self.panel.anchor.get_or_insert(row);
+        let (lo, hi) = (anchor.min(row), anchor.max(row));
+        let ids = match &self.history.matches {
+            Some(ids) => Ok(ids[lo.min(ids.len())..(hi + 1).min(ids.len())].to_vec()),
+            None => self.db.page_ids(lo, hi - lo + 1),
+        };
+        if let Some(ids) = self.check(ids) {
+            self.panel.selected = ids.into_iter().collect();
+        }
+    }
+
+    fn ask_delete_selected(&mut self) {
+        let ids: Vec<i64> = self.panel.selected.iter().copied().collect();
+        let pinned = self.db.count_pinned(&ids);
+        if let Some(pinned) = self.check(pinned) {
+            self.panel.delete = Some(DeleteDialog {
+                ids,
+                pinned,
+                focused: false,
+            });
         }
     }
 
@@ -140,12 +198,23 @@ impl App {
         let mut export = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new("History").strong());
-            let count = match &self.history.matches {
-                _ if self.history.filter.is_empty() => format!("{} steps", self.history.total),
-                Some(ids) => format!("{} matches", ids.len()),
-                None => "searching…".to_string(),
-            };
-            ui.label(RichText::new(count).color(DIM));
+            let selected = self.panel.selected.len();
+            if selected > 0 {
+                ui.label(RichText::new(format!("{selected} selected")).color(ACCENT));
+                if ui.small_button("Delete…").clicked() {
+                    self.ask_delete_selected();
+                }
+                if ui.small_button("Clear").on_hover_text("Esc").clicked() {
+                    self.clear_selection();
+                }
+            } else {
+                let count = match &self.history.matches {
+                    _ if self.history.filter.is_empty() => format!("{} steps", self.history.total),
+                    Some(ids) => format!("{} matches", ids.len()),
+                    None => "searching…".to_string(),
+                };
+                ui.label(RichText::new(count).color(DIM));
+            }
             if self.panel.search.is_some() {
                 // Also keeps frames coming until the result arrives.
                 ui.add(egui::Spinner::new().size(12.0).color(DIM));
@@ -172,6 +241,7 @@ impl App {
             .hint_text("Search  (Ctrl+F)")
             .desired_width(f32::INFINITY);
         if ui.add(search).changed() {
+            self.clear_selection();
             self.search_history();
         }
         ui.separator();
@@ -204,36 +274,48 @@ impl App {
                     };
                     // Filtered rows aren't neighbours in the tree, so every row would look forked.
                     let forked = !filtered && step.parent.is_some() && step.parent != prev_id;
-                    if let Some(a) = row(ui, &step, Some(step.id) == current_id, forked) {
-                        action = Some(a);
+                    let state = RowState {
+                        current: Some(step.id) == current_id,
+                        forked,
+                        selected: self.panel.selected.contains(&step.id),
+                        selection: self.panel.selected.len(),
+                    };
+                    if let Some(a) = row(ui, &step, state) {
+                        action = Some((i, a));
                     }
                     prev_id = Some(step.id);
                 }
             });
 
         let ctx = ui.ctx().clone();
+        let Some((i, action)) = action else {
+            return;
+        };
         match action {
-            Some(RowAction::Continue(step)) => self.continue_from(&step),
-            Some(RowAction::Edit(step)) => self.edit_step(&step),
-            Some(RowAction::Pin(id, pinned)) => {
+            RowAction::Continue(step) => self.continue_from(&step),
+            RowAction::Edit(step) => self.edit_step(&step),
+            RowAction::Pin(id, pinned) => {
                 let r = self.db.set_pinned(id, pinned);
                 self.check(r);
                 self.reload_history();
             }
-            Some(RowAction::Delete(id)) => {
+            RowAction::Delete(id) => {
                 let r = self.db.delete(id);
                 self.check(r);
                 self.after_delete();
             }
-            Some(RowAction::Copy(text, what)) => self.copy(&ctx, &text, what),
-            Some(RowAction::Note(step)) => self.panel.note = Some((step.id, step.note)),
-            None => {}
+            RowAction::Copy(text, what) => self.copy(&ctx, &text, what),
+            RowAction::Note(step) => self.panel.note = Some((step.id, step.note)),
+            RowAction::Toggle(id) => self.toggle_selected(i, id),
+            RowAction::SelectTo => self.select_to(i),
+            RowAction::DeleteSelected => self.ask_delete_selected(),
         }
     }
 
     /// The current step may be gone: its value still works as `ans`, but new steps can't
-    /// point at it any more.
+    /// point at it any more. Rows moved, so the selection and its anchor go too.
     fn after_delete(&mut self) {
+        self.clear_selection();
         if let Some(id) = self.current.as_ref().and_then(|c| c.id) {
             let exists = self.db.get(id).map(|s| s.is_some());
             if self.check(exists) == Some(false) {
@@ -276,6 +358,58 @@ impl App {
         }
         if close || modal.should_close() {
             self.panel.note = None;
+        }
+    }
+
+    /// Confirm deleting the selected steps; pinned ones are kept (R-45).
+    pub(super) fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.panel.delete else {
+            return;
+        };
+        let pinned = dialog.pinned;
+        let n = dialog.ids.len() - pinned;
+        let (mut run, mut close) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("delete-selection")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.heading("Delete selection");
+            if n > 0 {
+                ui.label(
+                    RichText::new(format!("Delete {}? This can't be undone.", steps(n)))
+                        .color(WARN),
+                );
+            } else {
+                ui.label("Nothing to delete: every selected step is pinned.");
+            }
+            match pinned {
+                0 => {}
+                1 => _ = ui.label("1 pinned step is kept."),
+                _ => _ = ui.label(format!("{pinned} pinned steps are kept.")),
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let delete = egui::Button::new(RichText::new("Delete").color(WARN))
+                    .stroke(Stroke::new(1.0, WARN));
+                let delete = ui.add_enabled(n > 0, delete);
+                let cancel = ui.button("Cancel");
+                // Keyboard first: Enter deletes, Esc cancels, Tab moves between them.
+                if !std::mem::replace(&mut dialog.focused, true) {
+                    (if n > 0 { &delete } else { &cancel }).request_focus();
+                }
+                run = delete.clicked();
+                close = cancel.clicked();
+            });
+        });
+        if run {
+            let ids = std::mem::take(&mut dialog.ids);
+            let deleted = self.db.delete_unpinned(&ids);
+            if let Some(n) = self.check(deleted) {
+                self.toast(ctx, format!("Deleted {}", steps(n)));
+            }
+            self.after_delete();
+            close = true;
+        }
+        if close || modal.should_close() {
+            self.panel.delete = None;
         }
     }
 
@@ -365,17 +499,37 @@ impl App {
     }
 }
 
+fn steps(n: usize) -> String {
+    if n == 1 {
+        "1 step".to_string()
+    } else {
+        format!("{n} steps")
+    }
+}
+
+struct RowState {
+    current: bool,
+    forked: bool,
+    selected: bool,
+    /// How many rows are selected in all.
+    selection: usize,
+}
+
 /// One history row: the full expression above, the result below. Click continues from it,
-/// double-click edits it, right-click shows everything else.
-fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option<RowAction> {
+/// double-click edits it, Ctrl/Shift+click selects, right-click shows everything else.
+fn row(ui: &mut egui::Ui, step: &Step, state: RowState) -> Option<RowAction> {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let visuals = ui.visuals();
+    if state.selected {
+        ui.painter()
+            .rect_filled(rect, 3.0, visuals.selection.bg_fill.gamma_multiply(0.6));
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
     }
-    if is_current {
+    if state.current {
         let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
         ui.painter().rect_filled(bar, 1.0, ACCENT);
     }
@@ -394,7 +548,7 @@ fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option
         if step.pinned {
             ui.label(RichText::new("★").color(ACCENT).size(12.0));
         }
-        if forked {
+        if state.forked {
             ui.label(RichText::new("⎇").color(DIM).size(12.0))
                 .on_hover_text(format!("Branches from step #{}", step.parent.unwrap_or(0)));
         }
@@ -417,15 +571,30 @@ fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option
     });
 
     let response = response.on_hover_text_at_pointer(
-        "Click: continue from this result\nDouble-click: edit this expression\nRight-click: more",
+        "Click: continue from this result\nDouble-click: edit this expression\n\
+         Ctrl/Shift+click: select\nRight-click: more",
     );
     let mut action = None;
-    if response.double_clicked() {
+    let modifiers = ui.input(|i| i.modifiers);
+    if response.clicked() && modifiers.shift {
+        action = Some(RowAction::SelectTo);
+    } else if response.clicked() && modifiers.command {
+        action = Some(RowAction::Toggle(step.id));
+    } else if modifiers.shift || modifiers.command {
+        // A fast second Ctrl+click is still a selection click, never an edit.
+    } else if response.double_clicked() {
         action = Some(RowAction::Edit(step.clone()));
     } else if response.clicked() {
         action = Some(RowAction::Continue(step.clone()));
     }
     response.context_menu(|ui| {
+        if state.selected {
+            let label = format!("Delete {} selected…", state.selection);
+            if ui.button(label).clicked() {
+                action = Some(RowAction::DeleteSelected);
+            }
+            ui.separator();
+        }
         if ui.button("Continue from this result").clicked() {
             action = Some(RowAction::Continue(step.clone()));
         }

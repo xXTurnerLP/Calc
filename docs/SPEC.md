@@ -66,7 +66,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-42 | P0 | **Fork from anywhere.** Selecting a step either *continues from its result* (the next step's parent is that step) or *loads its expression for editing*. History is a tree, and branches are shown with a light indent/graph marker. |
 | R-43 | P0 | **Chains are readable.** A chained step also shows its full expression (`(5+3)*2`), so a chain can be copied as one formula. |
 | R-44 | P0 | **Scales to 1M+ entries.** The list is virtualised and loaded in pages, with no slowdown as history grows. |
-| R-45 | P0 | **Pruning is manual or opt-in, never automatic by default.** Options: delete older than X days, keep the last N, or delete a selection. Pinned steps are never pruned. The current database size is shown. |
+| R-45 | P0 | **Pruning is manual or opt-in, never automatic by default.** Options: delete older than X days, keep the last N, or delete a selection. Pinned steps are never pruned. The current database size is shown. **Selection:** Ctrl+click toggles a row, Shift+click selects the rows from the last Ctrl+clicked one (by position in the list as shown, so it works on search results); neither continues from the step. Plain click and double-click keep their meaning and leave the selection alone. Selected rows are highlighted and the header shows "N selected · Delete… · Clear". Delete… (or "Delete N selected…" in a selected row's context menu) asks "Delete N steps? This can't be undone." and says how many pinned steps are kept; pinned steps are skipped. Deleting is one transaction; children of deleted steps lose their parent link. Esc clears the selection, and so does changing the search text or deleting anything. The selection is by step id, so it survives reloads and new commits. |
 | R-46 | P1 | **Search** history (expression, result, note) with Ctrl+F. |
 | R-47 | P1 | **Pin/star** steps and **attach a note** to any step. |
 | R-48 | P1 | **Shell-style recall.** With the input empty, Up/Down walks recent expressions. |
@@ -91,7 +91,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | Key | Action |
 |-----|--------|
 | Enter | Commit step |
-| Esc | Clear input; if already empty, hide the window (only when the global hotkey is registered, so it can come back) |
+| Esc | Clear the history selection if there is one; else clear input; if already empty, hide the window (only when the global hotkey is registered, so it can come back) |
 | Win+Alt+C (global) | Show / hide the window from any app |
 | Up / Down (empty input) | Recall history |
 | Ctrl+C (no selection) | Copy result |

@@ -54,6 +54,15 @@ const COLUMNS: &str = "id, parent_id, expr, full_expr, result, value, angle, cre
 const MATCHES: &str = "expr LIKE ?1 ESCAPE '\\' OR full_expr LIKE ?1 ESCAPE '\\' \
                        OR result LIKE ?1 ESCAPE '\\' OR note LIKE ?1 ESCAPE '\\'";
 
+/// Ids per statement when working on a selection, to keep each SQL text small.
+const ID_CHUNK: usize = 500;
+
+/// `1,2,3` for `id IN (…)`. Integers only, so writing them into the SQL is safe.
+fn id_list(ids: &[i64]) -> String {
+    let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+    list.join(",")
+}
+
 /// A LIKE pattern matching `text` anywhere, with `%` and `_` in it taken literally.
 fn like_pattern(text: &str) -> String {
     let mut p = String::with_capacity(text.len() + 2);
@@ -166,11 +175,9 @@ impl History {
 
     /// These steps, oldest first. Missing ids are skipped.
     pub fn steps(&self, ids: &[i64]) -> Result<Vec<Step>> {
-        // Integers only, so writing them into the SQL is safe.
-        let list: Vec<String> = ids.iter().map(i64::to_string).collect();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM steps WHERE id IN ({}) ORDER BY id",
-            list.join(",")
+            id_list(ids)
         ))?;
         stmt.query_map([], step_from_row)?.collect()
     }
@@ -235,6 +242,49 @@ impl History {
     pub fn delete(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM steps WHERE id = ?1", [id])?;
         Ok(())
+    }
+
+    /// Delete the unpinned steps among `ids` in one transaction (R-45). Pinned and missing
+    /// ids are skipped. Returns how many were deleted.
+    pub fn delete_unpinned(&self, ids: &[i64]) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0;
+        for chunk in ids.chunks(ID_CHUNK) {
+            n += tx.execute(
+                &format!(
+                    "DELETE FROM steps WHERE pinned = 0 AND id IN ({})",
+                    id_list(chunk)
+                ),
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// How many of `ids` are pinned steps.
+    pub fn count_pinned(&self, ids: &[i64]) -> Result<usize> {
+        let mut n = 0;
+        for chunk in ids.chunks(ID_CHUNK) {
+            n += self.conn.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM steps WHERE pinned = 1 AND id IN ({})",
+                    id_list(chunk)
+                ),
+                [],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+        }
+        Ok(n)
+    }
+
+    /// Ids of the steps at rows `offset..offset + limit` in commit order, like [`Self::page`].
+    pub fn page_ids(&self, offset: usize, limit: usize) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id FROM steps ORDER BY id LIMIT ?1 OFFSET ?2")?;
+        stmt.query_map(params![limit as i64, offset as i64], |r| r.get(0))?
+            .collect()
     }
 
     /// Delete unpinned steps older than `days`. Returns how many were deleted.
@@ -586,6 +636,28 @@ mod tests {
             0,
             "explicit delete removes pinned steps too"
         );
+    }
+
+    #[test]
+    fn deleting_a_selection_skips_pinned() {
+        let h = History::open_in_memory().unwrap();
+        // More than one chunk, so the transaction spans several statements.
+        let ids: Vec<i64> = (0..1200).map(|i| add(&h, None, &i.to_string())).collect();
+        let child = add(&h, Some(ids[5]), "child");
+        h.set_pinned(ids[3], true).unwrap();
+        h.set_pinned(ids[1100], true).unwrap();
+        assert_eq!(h.page_ids(2, 3).unwrap(), &ids[2..5]);
+
+        let mut selected = ids[..1150].to_vec();
+        selected.push(9999);
+        assert_eq!(h.count_pinned(&selected).unwrap(), 2);
+        assert_eq!(h.delete_unpinned(&selected).unwrap(), 1148);
+        assert!(h.get(ids[3]).unwrap().unwrap().pinned);
+        assert!(h.get(ids[1100]).unwrap().is_some());
+        assert_eq!(h.get(child).unwrap().unwrap().parent, None);
+        assert_eq!(h.count().unwrap(), 1200 + 1 - 1148);
+        assert_eq!(h.delete_unpinned(&[]).unwrap(), 0);
+        assert_eq!(h.count_pinned(&[]).unwrap(), 0);
     }
 
     #[test]

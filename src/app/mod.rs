@@ -562,8 +562,10 @@ impl App {
     /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use programmer::Base;
-        let dialog_open =
-            self.prune.is_some() || self.palette.is_some() || self.panel.note.is_some();
+        let dialog_open = self.prune.is_some()
+            || self.palette.is_some()
+            || self.panel.note.is_some()
+            || self.panel.delete.is_some();
         let searching = history_panel::search_focused(ctx) || self.panel.had_focus;
         let browsing = !searching && (self.input.is_empty() || self.recall.is_some());
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -647,6 +649,8 @@ impl App {
             self.end_search(ctx, escape);
         } else if enter {
             self.commit();
+        } else if escape && !self.panel.selected.is_empty() {
+            self.clear_selection();
         } else if escape && self.esc_hides() {
             window::hide(ctx);
         } else if escape {
@@ -770,6 +774,7 @@ impl eframe::App for App {
                 });
         });
         self.prune_dialog(&ctx);
+        self.delete_dialog(&ctx);
         self.palette_dialog(&ctx);
         self.note_dialog(&ctx);
         self.draw_toast(&ctx);
