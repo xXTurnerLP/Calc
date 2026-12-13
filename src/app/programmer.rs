@@ -565,6 +565,8 @@ fn copy_row(
 ) -> egui::Response {
     // As tall as a line of values, so the label centres on the first line's text.
     let line = ui.fonts_mut(|f| f.row_height(&mono(VALUE)));
+    // Reserved before the row is drawn, so the hover fill sits behind its text.
+    let background = ui.painter().add(egui::Shape::Noop);
     let response = ui
         .horizontal_top(|ui| {
             ui.add_sized([LABEL_W, line], egui::Label::new(label).selectable(false));
@@ -573,14 +575,12 @@ fn copy_row(
         .response
         .interact(Sense::click());
     if response.hovered() {
-        ui.painter().rect_stroke(
-            response.rect.expand2(egui::vec2(XS, 2.0)),
-            4.0,
-            Stroke::new(1.0, CONTROL_HOVER),
-            egui::StrokeKind::Outside,
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(response.rect.expand2(egui::vec2(XS, 1.0)), 4.0, CONTROL),
         );
     }
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The label column of the base and float rows.

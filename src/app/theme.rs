@@ -107,7 +107,8 @@ pub fn apply(ctx: &egui::Context) {
         w.noninteractive.corner_radius = radius;
         for (state, fill, text) in [
             (&mut w.inactive, CONTROL, TEXT_2),
-            (&mut w.hovered, CONTROL_HOVER, TEXT),
+            // A clear step up on hover: one shade (CONTROL_HOVER) was too faint to notice.
+            (&mut w.hovered, CONTROL_ACTIVE, TEXT),
             (&mut w.active, CONTROL_ACTIVE, TEXT),
             (&mut w.open, CONTROL_HOVER, TEXT),
         ] {
@@ -120,7 +121,11 @@ pub fn apply(ctx: &egui::Context) {
             state.expansion = 0.0;
         }
         w.inactive.bg_stroke = Stroke::NONE;
-        w.active.bg_stroke = Stroke::NONE;
+        w.hovered.bg_stroke = Stroke::NONE;
+        // egui draws a keyboard-focused widget as `active`: the accent ring is how Tab
+        // navigation shows where it is.
+        w.active.bg_stroke = Stroke::new(1.0, ACCENT);
+        v.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
         let s = &mut style.spacing;
         s.item_spacing = Vec2::new(S, 6.0);

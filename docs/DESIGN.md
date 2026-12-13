@@ -70,8 +70,12 @@ A 4 px grid. `XS` 4, `S` 8, `M` 12.
 - **Card:** `BG_CARD`, radius 8, padding `M`.
 - **Rows with a label** (base and float rows): the label sits in a fixed column and the value
   wraps in its own column beside it, so a wrapped BIN row lines up under its first digits.
+  Hover fills the row with `CONTROL` and shows a pointing hand: the row is a button (copy).
 - **Chip** (toggles in headers): `CONTROL` fill, `TEXT_2` label; selected = accent-tinted fill
   with `ACCENT` label.
+- **Hover and press:** anything clickable shows a pointing hand. Buttons and chips step up to
+  `CONTROL_ACTIVE` with a `TEXT` label on hover; pressed or keyboard-focused ones also get a
+  1 px `ACCENT` ring.
 - **History row:** expression in `TEXT_2` (`BODY`), result right-aligned in `TEXT` (`VALUE`),
   step number in `TEXT_3`. One-pixel `BORDER` divider between rows; hover fills `BG_CARD`; the
   current step gets an accent bar on the left.
