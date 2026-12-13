@@ -1,10 +1,13 @@
 //! The programmer panel: every base at once, word size and signedness, and a clickable,
-//! draggable bit grid (R-20..R-24).
+//! draggable bit grid (R-20..R-25).
 
-use super::App;
-use super::widgets::{ACCENT, DIM, WARN, mono};
+use super::widgets::{ACCENT, DIM, ERROR, WARN, mono};
+use super::{App, undo};
 use crate::engine::{Fit, Float, Value, Width, Word, group, unix_time};
-use eframe::egui::{self, RichText, Sense, Stroke};
+use eframe::egui::{
+    self, RichText, Sense, Stroke,
+    text::{CCursor, CCursorRange},
+};
 
 pub const WORD_SIZES: [u32; 4] = [8, 16, 32, 64];
 const BIT_W: f32 = 15.0;
@@ -46,21 +49,50 @@ impl App {
         self.evaluate();
     }
 
-    /// Literal text for a base, the way it's copied: it always parses back as the same number.
-    fn literal(&self, w: &Word, base: Base) -> String {
-        match base {
-            Base::Hex => format!("0x{:X}", w.unsigned()),
-            Base::Dec if self.settings.signed => w.signed().to_string(),
-            Base::Dec => w.unsigned().to_string(),
-            Base::Oct => format!("0o{:o}", w.unsigned()),
-            Base::Bin => format!("0b{:b}", w.unsigned()),
-        }
-    }
-
     pub(super) fn copy_base(&mut self, ctx: &egui::Context, base: Base) {
         let w = self.word();
-        let text = self.literal(&w, base);
+        let text = literal(&w, base, self.settings.signed);
         self.copy(ctx, &text, base.name());
+    }
+
+    /// Turn a base row into a text field holding its digits, all selected (R-25).
+    pub(super) fn start_row_edit(&mut self, ctx: &egui::Context, base: Base) {
+        let w = self.word();
+        let text = literal(&w, base, self.settings.signed)
+            .trim_start_matches(base.prefix())
+            .to_string();
+        let mut state = egui::TextEdit::load_state(ctx, row_edit_id()).unwrap_or_default();
+        let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+        state.cursor.set_char_range(Some(all));
+        state.store(ctx, row_edit_id());
+        ctx.memory_mut(|m| m.request_focus(row_edit_id()));
+        self.row_edit = Some(RowEdit {
+            base,
+            text,
+            before: self.input.clone(),
+            error: None,
+        });
+    }
+
+    /// Leave a base row's text field: keep what it typed as one undo step, or put back the
+    /// input it replaced.
+    fn end_row_edit(&mut self, cancel: bool) {
+        let Some(edit) = self.row_edit.take() else {
+            return;
+        };
+        if edit.before == self.input {
+            return;
+        }
+        if cancel {
+            self.input = edit.before;
+            self.input_changed();
+        } else {
+            self.undo.push(undo::Snapshot {
+                text: edit.before,
+                cursor: self.cursor,
+            });
+        }
+        self.move_cursor_to_end = true;
     }
 
     /// Replace the input with the given bits, so the user can keep editing or press Enter.
@@ -137,9 +169,19 @@ impl App {
 
         let ctx = ui.ctx().clone();
         for base in [Base::Hex, Base::Dec, Base::Oct, Base::Bin] {
-            if self.base_row(ui, &w, base) {
+            if self.row_edit.as_ref().is_some_and(|e| e.base == base) {
+                self.edit_row(ui, base);
+                continue;
+            }
+            let response = self.base_row(ui, &w, base);
+            // A double-click's first click has already copied; the edit takes over from there.
+            if response.double_clicked() {
+                self.toast = None;
+                self.start_row_edit(&ctx, base);
+            } else if response.clicked() {
                 self.copy_base(&ctx, base);
             }
+            response.context_menu(|ui| self.row_menu(ui, base));
         }
         self.hints(ui);
         ui.add_space(6.0);
@@ -242,31 +284,100 @@ impl App {
         }
     }
 
-    /// One "HEX  FFFF 0000" row. Returns true when clicked (copy).
-    fn base_row(&self, ui: &mut egui::Ui, w: &Word, base: Base) -> bool {
-        let digits_per_word = |per_digit: u32| w.bits.div_ceil(per_digit) as usize;
-        let text = match base {
-            Base::Hex => group(
-                &format!("{:0width$X}", w.unsigned(), width = digits_per_word(4)),
-                4,
-                ' ',
-            ),
-            Base::Dec => {
-                let main = if self.settings.signed {
-                    w.signed().to_string()
-                } else {
-                    w.unsigned().to_string()
-                };
-                let (sign, digits) = main.split_at(usize::from(main.starts_with('-')));
-                format!("{sign}{}", group(digits, 3, ','))
-            }
-            Base::Oct => group(&format!("{:o}", w.unsigned()), 3, ' '),
-            Base::Bin => group(
-                &format!("{:0width$b}", w.unsigned(), width = w.bits as usize),
-                4,
-                ' ',
-            ),
+    pub(super) fn set_grouping(&mut self, grouping: Grouping) {
+        self.grouping = grouping;
+        self.save_state("grouping", &grouping.to_state());
+    }
+
+    /// Right-click on a base row: edit, copy, and how digits are grouped (R-20).
+    fn row_menu(&mut self, ui: &mut egui::Ui, base: Base) {
+        let ctx = ui.ctx().clone();
+        if ui.button(format!("Edit {}", base.name())).clicked() {
+            self.start_row_edit(&ctx, base);
+            ui.close();
+        }
+        if ui.button(format!("Copy {}", base.name())).clicked() {
+            self.copy_base(&ctx, base);
+            ui.close();
+        }
+        ui.separator();
+        let mut g = self.grouping;
+        ui.label(RichText::new("HEX / BIN groups").color(DIM));
+        for &(groups, _, label) in &RADIX_GROUPS {
+            ui.radio_value(&mut g.radix, groups, label);
+        }
+        ui.label(RichText::new("DEC separator").color(DIM));
+        for &(sep, _, label) in &DEC_SEPS {
+            ui.radio_value(&mut g.dec, sep, RichText::new(label).font(mono(13.0)));
+        }
+        if g != self.grouping {
+            self.set_grouping(g);
+        }
+    }
+
+    /// A base row being typed in: every valid edit replaces the input with the matching
+    /// literal, so the result, the other rows and the bit grid follow as you type.
+    fn edit_row(&mut self, ui: &mut egui::Ui, base: Base) {
+        let Some(edit) = &mut self.row_edit else {
+            return;
         };
+        let color = if edit.error.is_some() {
+            ERROR
+        } else {
+            ui.visuals().strong_text_color()
+        };
+        let response = ui
+            .horizontal_wrapped(|ui| {
+                ui.add_sized(
+                    [36.0, 18.0],
+                    egui::Label::new(
+                        RichText::new(base.name().to_uppercase())
+                            .font(mono(12.0))
+                            .color(ACCENT),
+                    ),
+                );
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut edit.text)
+                        .id(row_edit_id())
+                        .font(mono(15.0))
+                        .text_color(color)
+                        .desired_width(ui.available_width().min(560.0)),
+                );
+                if let Some(error) = &edit.error {
+                    ui.label(RichText::new(error).font(mono(12.0)).color(ERROR));
+                }
+                response
+            })
+            .inner
+            .on_hover_text("Enter or click away to keep, Esc to undo");
+        if response.changed() {
+            match row_literal(
+                base,
+                &edit.text,
+                self.settings.word_bits,
+                self.settings.signed,
+            ) {
+                Ok(text) => {
+                    edit.error = None;
+                    if text != self.input {
+                        self.recall = None;
+                        self.input = text;
+                        self.input_changed();
+                    }
+                }
+                Err(e) => edit.error = Some(e),
+            }
+        }
+        // Enter, Tab and clicks elsewhere take the focus; Esc does too (egui clears it).
+        if !response.has_focus() {
+            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            self.end_row_edit(escape);
+        }
+    }
+
+    /// One "HEX  FFFF 0000" row: click copies, double-click edits.
+    fn base_row(&self, ui: &mut egui::Ui, w: &Word, base: Base) -> egui::Response {
+        let text = row_text(w, base, self.settings.signed, self.grouping);
         // The other reading of the same bits, when it differs (R-21).
         let other = match base {
             Base::Dec if self.settings.signed && w.signed() < 0 => {
@@ -297,12 +408,11 @@ impl App {
             }
         });
         let shortcut = base.name().chars().next().unwrap().to_ascii_uppercase();
-        response
-            .on_hover_text(format!(
-                "Click to copy as {} (Ctrl+Shift+{shortcut})",
-                self.literal(w, base)
-            ))
-            .clicked()
+        response.on_hover_text(format!(
+            "Click to copy as {} (Ctrl+Shift+{shortcut})\nDouble-click to type a {} value\nRight-click for digit grouping",
+            literal(w, base, self.settings.signed),
+            base.name(),
+        ))
     }
 
     /// The bits, most significant first. Click toggles a bit; dragging paints the same state
@@ -475,7 +585,7 @@ fn copy_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) -> egui::Re
     response
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Base {
     Hex,
     Dec,
@@ -491,6 +601,265 @@ impl Base {
             Base::Oct => "oct",
             Base::Bin => "bin",
         }
+    }
+
+    fn radix(self) -> u32 {
+        match self {
+            Base::Hex => 16,
+            Base::Dec => 10,
+            Base::Oct => 8,
+            Base::Bin => 2,
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Base::Hex => "0x",
+            Base::Dec => "",
+            Base::Oct => "0o",
+            Base::Bin => "0b",
+        }
+    }
+
+    fn digits(self, n: u64) -> String {
+        match self {
+            Base::Hex => format!("{n:X}"),
+            Base::Dec => n.to_string(),
+            Base::Oct => format!("{n:o}"),
+            Base::Bin => format!("{n:b}"),
+        }
+    }
+}
+
+/// How HEX and BIN digits are grouped (OCT follows in threes unless grouping is off).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RadixGroups {
+    /// `FFFF 0000`, `1111 0000`.
+    #[default]
+    Four,
+    /// `FF 00`, `11110000 00001111`.
+    Bytes,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum DecSep {
+    #[default]
+    Comma,
+    Underscore,
+    Space,
+    Off,
+}
+
+/// Digit grouping in the base rows (R-20). Only what's shown: copies stay plain literals.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grouping {
+    pub radix: RadixGroups,
+    pub dec: DecSep,
+}
+
+/// (choice, saved as, menu label)
+const RADIX_GROUPS: [(RadixGroups, &str, &str); 3] = [
+    (RadixGroups::Four, "4", "4 digits"),
+    (RadixGroups::Bytes, "bytes", "bytes"),
+    (RadixGroups::Off, "none", "none"),
+];
+const DEC_SEPS: [(DecSep, &str, &str); 4] = [
+    (DecSep::Comma, "comma", "1,000,000"),
+    (DecSep::Underscore, "underscore", "1_000_000"),
+    (DecSep::Space, "space", "1 000 000"),
+    (DecSep::Off, "none", "1000000"),
+];
+
+type Table<T> = [(T, &'static str, &'static str)];
+
+fn entry<T: PartialEq>(table: &'static Table<T>, x: T) -> &'static (T, &'static str, &'static str) {
+    table.iter().find(|e| e.0 == x).unwrap_or(&table[0])
+}
+
+/// The choice after `x` in a table, wrapping around.
+fn next<T: PartialEq + Copy>(table: &'static Table<T>, x: T) -> T {
+    let i = table.iter().position(|e| e.0 == x).unwrap_or(0);
+    table[(i + 1) % table.len()].0
+}
+
+impl RadixGroups {
+    pub fn next(self) -> Self {
+        next(&RADIX_GROUPS, self)
+    }
+
+    pub fn label(self) -> &'static str {
+        entry(&RADIX_GROUPS, self).2
+    }
+
+    /// Digits per group in a base's row.
+    fn size(self, base: Base) -> Option<usize> {
+        match (self, base) {
+            (RadixGroups::Off, _) => None,
+            (_, Base::Oct | Base::Dec) => Some(3),
+            (RadixGroups::Four, _) => Some(4),
+            (RadixGroups::Bytes, Base::Hex) => Some(2),
+            (RadixGroups::Bytes, Base::Bin) => Some(8),
+        }
+    }
+}
+
+impl DecSep {
+    pub fn next(self) -> Self {
+        next(&DEC_SEPS, self)
+    }
+
+    pub fn label(self) -> &'static str {
+        entry(&DEC_SEPS, self).2
+    }
+
+    fn char(self) -> Option<char> {
+        match self {
+            DecSep::Comma => Some(','),
+            DecSep::Underscore => Some('_'),
+            DecSep::Space => Some(' '),
+            DecSep::Off => None,
+        }
+    }
+}
+
+impl Grouping {
+    /// Saved as `"<groups> <separator>"`, e.g. `4 comma`.
+    fn to_state(self) -> String {
+        format!(
+            "{} {}",
+            entry(&RADIX_GROUPS, self.radix).1,
+            entry(&DEC_SEPS, self.dec).1
+        )
+    }
+
+    /// Unknown parts keep their default.
+    pub fn from_state(s: &str) -> Self {
+        let mut parts = s.split(' ');
+        let mut g = Grouping::default();
+        if let Some(e) = parts
+            .next()
+            .and_then(|p| RADIX_GROUPS.iter().find(|e| e.1 == p))
+        {
+            g.radix = e.0;
+        }
+        if let Some(e) = parts
+            .next()
+            .and_then(|p| DEC_SEPS.iter().find(|e| e.1 == p))
+        {
+            g.dec = e.0;
+        }
+        g
+    }
+}
+
+/// A row's digits as shown: zero-padded to the word for HEX and BIN, then grouped.
+fn row_text(w: &Word, base: Base, signed: bool, g: Grouping) -> String {
+    let (sign, digits) = match base {
+        Base::Hex => (
+            "",
+            format!(
+                "{:0width$X}",
+                w.unsigned(),
+                width = w.bits.div_ceil(4) as usize
+            ),
+        ),
+        Base::Bin => (
+            "",
+            format!("{:0width$b}", w.unsigned(), width = w.bits as usize),
+        ),
+        Base::Oct => ("", format!("{:o}", w.unsigned())),
+        Base::Dec if signed && w.signed() < 0 => ("-", w.signed().unsigned_abs().to_string()),
+        Base::Dec if signed => ("", w.signed().to_string()),
+        Base::Dec => ("", w.unsigned().to_string()),
+    };
+    let size = match base {
+        Base::Dec => g.dec.char().map(|_| 3),
+        _ => g.radix.size(base),
+    };
+    let sep = match base {
+        Base::Dec => g.dec.char().unwrap_or(' '),
+        _ => ' ',
+    };
+    match size {
+        Some(n) => format!("{sign}{}", group(&digits, n, sep)),
+        None => format!("{sign}{digits}"),
+    }
+}
+
+/// A base row turned into a text field (R-25).
+pub struct RowEdit {
+    base: Base,
+    text: String,
+    /// The input before editing, put back by Esc.
+    before: String,
+    /// Why the text isn't a number, shown in red until it is again.
+    error: Option<String>,
+}
+
+fn row_edit_id() -> egui::Id {
+    egui::Id::unique("base-row-edit")
+}
+
+/// A base row's text field has the keyboard, so the expression input must not take it back.
+pub fn editing_row(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.has_focus(row_edit_id()))
+}
+
+/// Literal text for a base, the way it's copied: it always parses back as the same number.
+fn literal(w: &Word, base: Base, signed: bool) -> String {
+    match base {
+        Base::Dec if signed => w.signed().to_string(),
+        _ => format!("{}{}", base.prefix(), base.digits(w.unsigned())),
+    }
+}
+
+/// The expression for what's typed in a base row, or why it isn't a number. Separators (`_`,
+/// space, and `,` in DEC) and the base's own prefix are allowed; DEC also takes a leading `-`.
+/// HEX/OCT/BIN digits that fit the word are bits, so with `signed` a set top bit means a
+/// negative number, as in the bit grid (`FF` at 8 bits is `-0x1`). Wider digits stay as they
+/// are, so the panel says they don't fit. Empty text is zero.
+fn row_literal(base: Base, text: &str, bits: u32, signed: bool) -> Result<String, String> {
+    let text = text.trim();
+    let (minus, text) = match text.strip_prefix('-') {
+        Some(rest) if base == Base::Dec => ("-", rest),
+        _ => ("", text),
+    };
+    let prefix = base.prefix();
+    let text = match text.get(..prefix.len()) {
+        Some(p) if !prefix.is_empty() && p.eq_ignore_ascii_case(prefix) => &text[prefix.len()..],
+        _ => text,
+    };
+    let mut digits = String::new();
+    for c in text.chars() {
+        if c == '_' || c == ' ' || (c == ',' && base == Base::Dec) {
+            continue;
+        }
+        if !c.is_digit(base.radix()) {
+            return Err(format!("'{c}' isn't a {} digit", base.name()));
+        }
+        digits.push(c);
+    }
+    if digits.is_empty() {
+        return Ok(format!("{prefix}0"));
+    }
+    if base == Base::Dec {
+        return Ok(format!("{minus}{digits}"));
+    }
+    match u64::from_str_radix(&digits, base.radix()) {
+        Ok(raw) if signed && (bits == 64 || raw >> bits == 0) => {
+            let w = Word {
+                raw,
+                bits,
+                fraction_dropped: false,
+                wrapped: false,
+            };
+            match w.signed() {
+                n if n < 0 => Ok(format!("-{prefix}{}", base.digits(n.unsigned_abs()))),
+                _ => Ok(format!("{prefix}{digits}")),
+            }
+        }
+        _ => Ok(format!("{prefix}{digits}")),
     }
 }
 
@@ -533,6 +902,122 @@ mod tests {
             "",
         ] {
             assert_eq!(colour_literal(src), None, "{src}");
+        }
+    }
+
+    #[test]
+    fn rows_group_as_configured() {
+        let w = Word::new(&Value::from(-1234567), 32, true);
+        let text = |base, radix, dec| row_text(&w, base, true, Grouping { radix, dec });
+        use {DecSep as D, RadixGroups as R};
+        assert_eq!(text(Base::Hex, R::Four, D::Comma), "FFED 2979");
+        assert_eq!(text(Base::Hex, R::Bytes, D::Comma), "FF ED 29 79");
+        assert_eq!(text(Base::Hex, R::Off, D::Comma), "FFED2979");
+        assert_eq!(
+            text(Base::Bin, R::Bytes, D::Comma),
+            "11111111 11101101 00101001 01111001"
+        );
+        assert_eq!(text(Base::Bin, R::Four, D::Comma).len(), 32 + 7);
+        assert_eq!(text(Base::Oct, R::Four, D::Comma), "37 773 224 571");
+        assert_eq!(text(Base::Oct, R::Off, D::Comma), "37773224571");
+        assert_eq!(text(Base::Dec, R::Off, D::Comma), "-1,234,567");
+        assert_eq!(text(Base::Dec, R::Four, D::Underscore), "-1_234_567");
+        assert_eq!(text(Base::Dec, R::Four, D::Space), "-1 234 567");
+        assert_eq!(text(Base::Dec, R::Four, D::Off), "-1234567");
+        assert_eq!(
+            row_text(&w, Base::Dec, false, Grouping::default()),
+            "4,293,732,729"
+        );
+        let byte = Word::new(&Value::from(5), 8, false);
+        assert_eq!(row_text(&byte, Base::Hex, false, Grouping::default()), "05");
+    }
+
+    #[test]
+    fn grouping_round_trips_through_state() {
+        for &(radix, ..) in &RADIX_GROUPS {
+            for &(dec, ..) in &DEC_SEPS {
+                let g = Grouping { radix, dec };
+                assert_eq!(Grouping::from_state(&g.to_state()), g);
+            }
+        }
+        assert_eq!(Grouping::from_state("junk"), Grouping::default());
+        assert_eq!(Grouping::from_state(""), Grouping::default());
+        assert_eq!(RadixGroups::Off.next(), RadixGroups::Four);
+        assert_eq!(DecSep::Comma.next(), DecSep::Underscore);
+    }
+
+    #[test]
+    fn row_text_becomes_a_literal() {
+        let lit = |base, text| row_literal(base, text, 32, false);
+        assert_eq!(lit(Base::Hex, "ff"), Ok("0xff".into()));
+        assert_eq!(lit(Base::Hex, "0xDEAD_BEEF"), Ok("0xDEADBEEF".into()));
+        assert_eq!(lit(Base::Hex, "0XFF 00"), Ok("0xFF00".into()));
+        assert_eq!(lit(Base::Oct, "0o17"), Ok("0o17".into()));
+        assert_eq!(lit(Base::Bin, "1010 0101"), Ok("0b10100101".into()));
+        assert_eq!(lit(Base::Dec, "-1,234_567 8"), Ok("-12345678".into()));
+        assert_eq!(lit(Base::Dec, "007"), Ok("007".into()));
+        for base in [Base::Hex, Base::Dec, Base::Oct, Base::Bin] {
+            let zero = row_literal(base, "  ", 8, true).unwrap();
+            let value = crate::engine::eval(&zero, None, &Default::default()).unwrap();
+            assert_eq!(value, Value::from(0), "{zero}");
+        }
+    }
+
+    #[test]
+    fn row_text_rejects_other_digits() {
+        let lit = |base, text| row_literal(base, text, 32, false);
+        assert_eq!(lit(Base::Hex, "fg"), Err("'g' isn't a hex digit".into()));
+        assert!(lit(Base::Oct, "8").is_err());
+        assert!(lit(Base::Bin, "102").is_err());
+        assert!(lit(Base::Dec, "1.5").is_err());
+        assert!(lit(Base::Hex, "-1").is_err(), "only DEC takes a sign");
+        assert!(lit(Base::Hex, "1,000").is_err(), "only DEC takes commas");
+        assert!(lit(Base::Dec, "1-2").is_err());
+        assert!(lit(Base::Bin, "0x1").is_err(), "another base's prefix");
+    }
+
+    #[test]
+    fn row_digits_are_bits_in_a_signed_word() {
+        assert_eq!(row_literal(Base::Hex, "FF", 8, true), Ok("-0x1".into()));
+        assert_eq!(row_literal(Base::Hex, "7F", 8, true), Ok("0x7F".into()));
+        assert_eq!(
+            row_literal(Base::Bin, "10000000", 8, true),
+            Ok("-0b10000000".into())
+        );
+        assert_eq!(
+            row_literal(Base::Oct, "177777", 16, true),
+            Ok("-0o1".into())
+        );
+        assert_eq!(
+            row_literal(Base::Hex, "8000000000000000", 64, true),
+            Ok("-0x8000000000000000".into())
+        );
+        assert_eq!(row_literal(Base::Hex, "FF", 8, false), Ok("0xFF".into()));
+        // Wider than the word: left alone, so the panel says it doesn't fit.
+        assert_eq!(row_literal(Base::Hex, "1FF", 8, true), Ok("0x1FF".into()));
+        let wide = "1".repeat(80);
+        assert_eq!(
+            row_literal(Base::Bin, &wide, 64, true),
+            Ok(format!("0b{wide}"))
+        );
+        // DEC is a number, not bits.
+        assert_eq!(row_literal(Base::Dec, "255", 8, true), Ok("255".into()));
+    }
+
+    #[test]
+    fn edited_literals_read_back_as_the_same_bits() {
+        let settings = crate::engine::Settings::default();
+        for (bits, signed) in [(8, true), (8, false), (16, true), (64, true), (64, false)] {
+            for raw in [0u64, 1, 0x7F, 0x80, 0xFF, u64::MAX] {
+                let w = Word::new(&Value::from(dashu::integer::IBig::from(raw)), bits, false);
+                for base in [Base::Hex, Base::Dec, Base::Oct, Base::Bin] {
+                    let shown = literal(&w, base, signed);
+                    let typed = shown.trim_start_matches(base.prefix());
+                    let src = row_literal(base, typed, bits, signed).unwrap();
+                    let back = crate::engine::eval(&src, None, &settings).unwrap();
+                    assert_eq!(Word::new(&back, bits, signed).raw, w.raw, "{src}");
+                }
+            }
         }
     }
 }
