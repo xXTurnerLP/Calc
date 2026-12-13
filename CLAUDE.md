@@ -44,6 +44,7 @@ src/
     history_panel.rs  virtualised history list, row actions, prune dialog
     programmer.rs     bases, word size/signedness/wrap, bit grid, float rows
     keypad.rs    button grid that edits the input at its cursor
+    vars_panel.rs     variables list: click to type a name, copy, delete
     widgets.rs   palette + small shared drawing helpers
 ```
 

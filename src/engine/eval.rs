@@ -66,6 +66,9 @@ pub struct Env<'a> {
 pub struct Outcome {
     pub value: Value,
     pub assign: Option<String>,
+    /// The unit a trailing `in MiB` converted to, in its canonical spelling, as a label for
+    /// the display only: `value` is already the plain number (R-13).
+    pub unit: Option<&'static str>,
 }
 
 /// Evaluate `src` with no variables or history steps. `ans` is the previous result.
@@ -100,13 +103,25 @@ pub fn eval_in(src: &str, env: &Env, settings: &Settings) -> Result<Outcome, Err
         Kind::Assign { name, .. } => Some(name.clone()),
         _ => None,
     };
+    let root = match &expr.kind {
+        Kind::Assign { value, .. } => value,
+        _ => &expr,
+    };
+    let unit = match &root.kind {
+        Kind::In(_, u) => Some(u.name),
+        _ => None,
+    };
     let value = ev.eval(&expr)?;
     let value = if settings.wrap {
         wrap(value, settings)
     } else {
         value
     };
-    Ok(Outcome { value, assign })
+    Ok(Outcome {
+        value,
+        assign,
+        unit,
+    })
 }
 
 /// The history step ids `src` refers to as `#id`, so the caller can look them up for `Env`.
@@ -1465,6 +1480,33 @@ mod tests {
                 .msg
                 .contains("built-in")
         );
+    }
+
+    #[test]
+    fn unit_label_after_in() {
+        let vars = HashMap::new();
+        let unit = |src: &str| eval_env(src, &vars).unwrap().unit;
+        let o = eval_env("3GiB in mib", &vars).unwrap();
+        assert_eq!(o.value, Value::from(3072), "the value stays a plain number");
+        assert_eq!(o.unit, Some("MiB"), "canonical spelling");
+        assert_eq!(unit("1536 in KiB"), Some("KiB"));
+        assert_eq!(unit("1 GB in gib"), Some("GiB"));
+        assert_eq!(unit("x = 2 GiB in MB"), Some("MB"));
+        assert_eq!(unit("in KiB"), Some("KiB"), "chained from ans");
+        assert_eq!(unit("4 KiB"), None, "a unit without 'in' is just bytes");
+        assert_eq!(unit("2 + 2"), None);
+        let wrap = Settings {
+            wrap: true,
+            word_bits: 8,
+            ..Settings::default()
+        };
+        let env = Env {
+            ans: None,
+            vars: &vars,
+            steps: &HashMap::new(),
+        };
+        let o = eval_in("1 KiB in B", &env, &wrap).unwrap();
+        assert_eq!((o.value, o.unit), (Value::from(0), Some("B")));
     }
 
     #[test]
