@@ -29,6 +29,8 @@ pub struct App {
     /// Row being shown while walking history with Up/Down (R-48).
     recall: Option<usize>,
     show_history: bool,
+    /// The FLOAT rows read the value's bits as a float instead of storing the value as one.
+    float_bits: bool,
     /// While dragging across the bit grid: the state being painted onto each bit.
     bit_drag: Option<bool>,
     prune: Option<history_panel::PruneDialog>,
@@ -94,6 +96,7 @@ impl App {
             history: HistoryView::default(),
             recall: None,
             show_history: true,
+            float_bits: false,
             bit_drag: None,
             prune: None,
             toast: None,

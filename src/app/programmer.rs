@@ -3,7 +3,7 @@
 
 use super::App;
 use super::widgets::{ACCENT, DIM, WARN, mono};
-use crate::engine::{Value, Word, group};
+use crate::engine::{Fit, Float, Value, Width, Word, group};
 use eframe::egui::{self, RichText, Sense, Stroke};
 
 pub const WORD_SIZES: [u32; 4] = [8, 16, 32, 64];
@@ -145,6 +145,55 @@ impl App {
         if let Some(raw) = self.bit_grid(ui, &w) {
             self.set_bits(raw);
         }
+        ui.add_space(6.0);
+        self.float_section(ui);
+    }
+
+    /// The value as f64/f32, or the integer's bits read as one (R-28).
+    fn float_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [36.0, 18.0],
+                egui::Label::new(RichText::new("FLOAT").font(mono(12.0)).color(DIM)),
+            );
+            for (bits, label, hover) in [
+                (false, "value", "The value stored as a float"),
+                (
+                    true,
+                    "bits",
+                    "The value's bits read as a float (0x3F800000 → 1 as f32)",
+                ),
+            ] {
+                let button = egui::Button::new(RichText::new(label).font(mono(12.0)))
+                    .selected(self.float_bits == bits);
+                if ui.add(button).on_hover_text(hover).clicked() {
+                    self.float_bits = bits;
+                }
+            }
+        });
+        let zero = Value::from(0);
+        let v = self.panel_value().unwrap_or(&zero);
+        // Bits mode reads the low 64 bits whatever the word size, so an f64 pattern fits.
+        let raw = Word::new(v, 64, false).raw;
+        let floats = [Width::F64, Width::F32].map(|width| {
+            if self.float_bits {
+                Float::from_bits(raw, width)
+            } else {
+                Float::from_value(v, width)
+            }
+        });
+        let ctx = ui.ctx().clone();
+        for f in floats {
+            // Copy what this mode is for: the bits of a value, or the value of some bits.
+            let copy = if self.float_bits {
+                f.short.clone()
+            } else {
+                format!("0x{}", f.hex())
+            };
+            if float_row(ui, &f, &copy) {
+                self.copy(&ctx, &copy, name(f.width));
+            }
+        }
     }
 
     /// One "HEX  FFFF 0000" row. Returns true when clicked (copy).
@@ -183,35 +232,24 @@ impl App {
             _ => None,
         };
 
-        let response = ui
-            .horizontal(|ui| {
-                ui.add_sized(
-                    [36.0, 18.0],
-                    egui::Label::new(
-                        RichText::new(base.name().to_uppercase())
-                            .font(mono(12.0))
-                            .color(DIM),
-                    ),
-                );
-                ui.add(
-                    egui::Label::new(RichText::new(&text).font(mono(15.0)))
-                        .truncate()
-                        .selectable(false),
-                );
-                if let Some(other) = other {
-                    ui.label(RichText::new(other).font(mono(12.0)).color(DIM));
-                }
-            })
-            .response
-            .interact(Sense::click());
-        if response.hovered() {
-            ui.painter().rect_stroke(
-                response.rect.expand(1.0),
-                3.0,
-                Stroke::new(1.0, ui.visuals().widgets.hovered.bg_stroke.color),
-                egui::StrokeKind::Outside,
+        let response = copy_row(ui, |ui| {
+            ui.add_sized(
+                [36.0, 18.0],
+                egui::Label::new(
+                    RichText::new(base.name().to_uppercase())
+                        .font(mono(12.0))
+                        .color(DIM),
+                ),
             );
-        }
+            ui.add(
+                egui::Label::new(RichText::new(&text).font(mono(15.0)))
+                    .truncate()
+                    .selectable(false),
+            );
+            if let Some(other) = other {
+                ui.label(RichText::new(other).font(mono(12.0)).color(DIM));
+            }
+        });
         let shortcut = base.name().chars().next().unwrap().to_ascii_uppercase();
         response
             .on_hover_text(format!(
@@ -318,6 +356,73 @@ impl App {
         }
         (raw != w.raw).then_some(raw)
     }
+}
+
+/// One "f64  3FB9 9999 9999 999A  0.1  rounded" row; sign, exponent and exact value on hover. Returns true when clicked (copy).
+fn float_row(ui: &mut egui::Ui, f: &Float, copy: &str) -> bool {
+    let mut tags = Vec::new();
+    match f.fit {
+        Fit::Exact => {}
+        Fit::Rounded => tags.push("rounded"),
+        Fit::Overflow => tags.push("overflow"),
+    }
+    if f.category == std::num::FpCategory::Subnormal {
+        tags.push("subnormal");
+    }
+    let response = copy_row(ui, |ui| {
+        ui.add_sized(
+            [36.0, 18.0],
+            egui::Label::new(RichText::new(name(f.width)).font(mono(12.0)).color(DIM)),
+        );
+        ui.label(RichText::new(group(&f.hex(), 4, ' ')).font(mono(15.0)));
+        ui.add_space(8.0);
+        let color = if f.fit == Fit::Overflow {
+            WARN
+        } else {
+            ui.visuals().text_color()
+        };
+        ui.add(
+            egui::Label::new(RichText::new(&f.short).font(mono(15.0)).color(color))
+                .truncate()
+                .selectable(false),
+        );
+        if !tags.is_empty() {
+            ui.label(RichText::new(tags.join(" ")).font(mono(12.0)).color(DIM));
+        }
+    });
+    let exponent = match f.unbiased_exponent() {
+        Some(e) => format!("{} (2^{e})", f.exponent),
+        None => f.exponent.to_string(),
+    };
+    response
+        .on_hover_text(format!(
+            "sign {}, exponent {exponent}, mantissa 0x{:X}\n= {}\n\nClick to copy {copy}",
+            u8::from(f.negative),
+            f.mantissa,
+            f.exact,
+        ))
+        .clicked()
+}
+
+fn name(width: Width) -> &'static str {
+    match width {
+        Width::F32 => "f32",
+        Width::F64 => "f64",
+    }
+}
+
+/// A clickable row that outlines itself on hover, like the base rows.
+fn copy_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let response = ui.horizontal(contents).response.interact(Sense::click());
+    if response.hovered() {
+        ui.painter().rect_stroke(
+            response.rect.expand(1.0),
+            3.0,
+            Stroke::new(1.0, ui.visuals().widgets.hovered.bg_stroke.color),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response
 }
 
 #[derive(Clone, Copy)]

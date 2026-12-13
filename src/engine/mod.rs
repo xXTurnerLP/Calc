@@ -1,6 +1,7 @@
 //! The calculator engine: text in, value out. Pure, with no UI or storage dependencies.
 
 mod eval;
+mod float;
 mod format;
 mod lexer;
 mod parser;
@@ -8,6 +9,7 @@ mod value;
 mod word;
 
 pub use eval::{AngleUnit, Settings, eval};
+pub use float::{Fit, Float, Width};
 pub use format::decimal;
 pub use value::Value;
 pub use word::{Word, group};
