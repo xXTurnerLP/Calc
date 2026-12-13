@@ -30,17 +30,21 @@ enum Prune {
 }
 
 impl App {
+    pub(super) fn open_prune(&mut self) {
+        self.prune = Some(PruneDialog {
+            days: 90,
+            keep: 10_000,
+            confirm: None,
+        });
+    }
+
     pub(super) fn history_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("History").strong());
             ui.label(RichText::new(format!("{} steps", self.history.count)).color(DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Prune…").clicked() {
-                    self.prune = Some(PruneDialog {
-                        days: 90,
-                        keep: 10_000,
-                        confirm: None,
-                    });
+                    self.open_prune();
                 }
             });
         });

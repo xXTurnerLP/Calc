@@ -11,7 +11,7 @@ mod word;
 
 #[cfg(test)]
 pub use eval::eval;
-pub use eval::{AngleUnit, Env, Settings, eval_in, step_refs};
+pub use eval::{AngleUnit, Env, FUNCTIONS, Settings, eval_in, step_refs};
 pub use float::{Fit, Float, Width};
 pub use format::decimal;
 pub use paste::normalize_paste;

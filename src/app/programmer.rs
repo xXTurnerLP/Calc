@@ -40,7 +40,7 @@ impl App {
         self.evaluate();
     }
 
-    fn toggle_wrap(&mut self) {
+    pub(super) fn toggle_wrap(&mut self) {
         self.settings.wrap = !self.settings.wrap;
         self.save_state("wrap", if self.settings.wrap { "1" } else { "0" });
         self.evaluate();

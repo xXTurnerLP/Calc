@@ -3,6 +3,7 @@
 mod history_panel;
 mod input;
 mod keypad;
+mod palette;
 mod programmer;
 mod undo;
 mod widgets;
@@ -64,6 +65,7 @@ pub struct App {
     /// While dragging across the bit grid: the state being painted onto each bit.
     bit_drag: Option<bool>,
     prune: Option<history_panel::PruneDialog>,
+    palette: Option<palette::Palette>,
     /// A short confirmation like "Copied hex", shown until the given time.
     toast: Option<(String, f64)>,
     saved_window_size: Option<egui::Vec2>,
@@ -141,6 +143,7 @@ impl App {
             float_bits: false,
             bit_drag: None,
             prune: None,
+            palette: None,
             toast: None,
             saved_window_size: None,
             move_cursor_to_end: true,
@@ -499,12 +502,12 @@ impl App {
     /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use programmer::Base;
-        let dialog_open = self.prune.is_some();
+        let dialog_open = self.prune.is_some() || self.palette.is_some();
         let browsing = self.input.is_empty() || self.recall.is_some();
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut copy_base = None;
         let mut word_bits = None;
-        let (mut undo, mut redo) = (false, false);
+        let (mut undo, mut redo, mut ctrl_k) = (false, false, false);
         let (enter, escape, alt_a, alt_s, alt_k, ctrl_h, up, down) = ctx.input_mut(|i| {
             // Consumed before the text field sees them, so egui's own undo never runs: it
             // misses programmatic changes. Ctrl+Z also matches Ctrl+Shift+Z, so redo goes first.
@@ -549,6 +552,9 @@ impl App {
             let alt_a = alt(i, Key::A, "a");
             let alt_s = alt(i, Key::S, "s");
             let alt_k = alt(i, Key::K, "k");
+            if self.prune.is_none() {
+                ctrl_k = i.consume_key(Modifiers::COMMAND, Key::K);
+            }
             // If Alt is still held, any text is a stray from an Alt shortcut. AltGr arrives as
             // Ctrl+Alt and must keep typing (it's how many layouts type @ { } [ ]).
             if i.modifiers.alt && !i.modifiers.ctrl {
@@ -567,6 +573,9 @@ impl App {
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowDown),
             )
         });
+        if ctrl_k {
+            self.toggle_palette();
+        }
         if undo || redo {
             self.undo(ctx, redo);
         }
@@ -672,6 +681,7 @@ impl eframe::App for App {
                 });
         });
         self.prune_dialog(&ctx);
+        self.palette_dialog(&ctx);
         self.draw_toast(&ctx);
     }
 }

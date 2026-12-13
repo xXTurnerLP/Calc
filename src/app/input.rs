@@ -68,7 +68,7 @@ impl App {
             .desired_width(f32::INFINITY)
             .layouter(&mut layouter);
         let response = ui.add(edit);
-        if self.prune.is_none() {
+        if self.prune.is_none() && self.palette.is_none() {
             response.request_focus();
         }
         if std::mem::take(&mut self.move_cursor_to_end)

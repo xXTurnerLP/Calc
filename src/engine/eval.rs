@@ -719,39 +719,65 @@ fn bit_arity(name: &str) -> Option<usize> {
     }
 }
 
+/// Every function with its signature and what it does: the one list both the evaluator and
+/// the command palette (R-64) use.
+pub const FUNCTIONS: &[(&str, &str)] = &[
+    ("sqrt", "sqrt(x): square root"),
+    ("cbrt", "cbrt(x): cube root"),
+    ("abs", "abs(x): absolute value"),
+    ("fact", "fact(n): factorial"),
+    ("floor", "floor(x): round down"),
+    ("ceil", "ceil(x): round up"),
+    ("round", "round(x): round to nearest"),
+    ("trunc", "trunc(x): round toward zero"),
+    ("ln", "ln(x): natural logarithm"),
+    (
+        "log",
+        "log(x) or log(x, base): logarithm, base 10 by default",
+    ),
+    ("log10", "log10(x): base-10 logarithm"),
+    ("log2", "log2(x): base-2 logarithm"),
+    ("exp", "exp(x): e to the power x"),
+    ("sin", "sin(x): sine, in the angle unit"),
+    ("cos", "cos(x): cosine, in the angle unit"),
+    ("tan", "tan(x): tangent, in the angle unit"),
+    ("asin", "asin(x): inverse sine, in the angle unit"),
+    ("acos", "acos(x): inverse cosine, in the angle unit"),
+    ("atan", "atan(x): inverse tangent, in the angle unit"),
+    ("atan2", "atan2(y, x): angle of the point (x, y)"),
+    ("sinh", "sinh(x): hyperbolic sine"),
+    ("cosh", "cosh(x): hyperbolic cosine"),
+    ("tanh", "tanh(x): hyperbolic tangent"),
+    ("min", "min(a, b, ...): smallest value"),
+    ("max", "max(a, b, ...): largest value"),
+    ("gcd", "gcd(a, b): greatest common divisor"),
+    ("lcm", "lcm(a, b): least common multiple"),
+    ("mod", "mod(a, b): remainder with the sign of b"),
+    ("popcnt", "popcnt(x): number of set bits in the word"),
+    ("clz", "clz(x): leading zero bits in the word"),
+    ("ctz", "ctz(x): trailing zero bits in the word"),
+    ("bswap", "bswap(x): reverse the bytes of the word"),
+    ("bitrev", "bitrev(x): reverse the bits of the word"),
+    ("next_pow2", "next_pow2(x): smallest power of two >= x"),
+    ("rol", "rol(x, n): rotate the word left by n bits"),
+    ("ror", "ror(x, n): rotate the word right by n bits"),
+    ("sar", "sar(x, n): arithmetic shift right"),
+    ("nand", "nand(a, b): not (a and b)"),
+    ("nor", "nor(a, b): not (a or b)"),
+    ("xnor", "xnor(a, b): not (a xor b)"),
+    (
+        "align_up",
+        "align_up(x, n): round up to a multiple of n (a power of two)",
+    ),
+    (
+        "align_down",
+        "align_down(x, n): round down to a multiple of n (a power of two)",
+    ),
+    ("bits", "bits(x, hi, lo): the bit field hi..lo of x"),
+];
+
 fn is_function(name: &str) -> bool {
-    bit_arity(name).is_some()
-        || matches!(
-            name,
-            "abs"
-                | "floor"
-                | "ceil"
-                | "round"
-                | "trunc"
-                | "fact"
-                | "sqrt"
-                | "cbrt"
-                | "ln"
-                | "log"
-                | "log10"
-                | "log2"
-                | "exp"
-                | "sin"
-                | "cos"
-                | "tan"
-                | "asin"
-                | "acos"
-                | "atan"
-                | "atan2"
-                | "sinh"
-                | "cosh"
-                | "tanh"
-                | "min"
-                | "max"
-                | "gcd"
-                | "lcm"
-                | "mod"
-        )
+    FUNCTIONS.iter().any(|&(n, _)| n == name)
 }
 
 /// Decimal order of magnitude: floor(log10(|x|)). Zero counts as very small.
@@ -1315,6 +1341,24 @@ mod tests {
         assert_eq!((o.value, o.assign.as_deref()), (Value::from(6), Some("x")));
         let e = eval_env("y + 1", &vars).unwrap_err();
         assert_eq!((e.msg.as_str(), e.span), ("unknown name 'y'", 0..1));
+    }
+
+    #[test]
+    fn every_function_is_listed_once_and_evaluates() {
+        for (i, &(name, sig)) in FUNCTIONS.iter().enumerate() {
+            assert!(sig.starts_with(&format!("{name}(")), "{name}: {sig}");
+            assert!(
+                !FUNCTIONS[..i].iter().any(|&(n, _)| n == name),
+                "{name} twice"
+            );
+            // As many 1s as the signature has parameters: checks the arity it documents.
+            let params = sig[name.len()..].split(')').next().unwrap();
+            let args = vec!["1"; params.matches(',').count() + 1].join(", ");
+            assert!(
+                eval(&format!("{name}({args})"), None, &Settings::default()).is_ok(),
+                "{name}"
+            );
+        }
     }
 
     #[test]
