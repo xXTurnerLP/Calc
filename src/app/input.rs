@@ -140,16 +140,20 @@ impl App {
                 let digits = fit.saturating_sub(7).clamp(12, self.settings.digits);
                 crate::engine::decimal(value, digits)
             };
-            let assign = self.assign.as_deref();
-            let response = result_line(ui, assign, &shown, self.unit, color);
-            if shown != full {
-                response.on_hover_text(shorten(&full));
+            // Integers are only shortened past `shorten`'s limit. Open, the digits view takes
+            // the shortened result's place: it's the same number, and there's rarely room for both.
+            let shortened = int && shown != full;
+            if !(shortened && digits_open(ui)) {
+                let assign = self.assign.as_deref();
+                let response = result_line(ui, assign, &shown, self.unit, color);
+                if shown != full {
+                    response.on_hover_text(shorten(&full));
+                }
             }
             if let Some(frac) = fraction(value) {
                 fit_number(ui, &format!("= {frac}"), 16.0, DIM);
             }
-            // Integers are only shortened past `shorten`'s limit.
-            let copy_all = show_all(ui, int && shown != full, &full);
+            let copy_all = show_all(ui, shortened, &full);
             // Ctrl+C with nothing selected copies the result: the most common copy by far. A
             // selection in a label (such as the digits view) copies itself instead.
             let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
@@ -316,13 +320,16 @@ pub(super) fn brief(v: &Value, digits: usize) -> String {
 /// scrollable, selectable view. Only the rows in sight are laid out, so a million digits cost no
 /// more per frame than a screenful. Returns whether "Copy all" was clicked.
 fn show_all(ui: &mut egui::Ui, shortened: bool, text: &str) -> bool {
-    let id = egui::Id::unique("show-all-digits");
+    let id = egui::Id::unique(SHOW_ALL_ID);
     if !shortened {
         // The next long result starts closed.
         ui.data_mut(|d| d.remove::<bool>(id));
         return false;
     }
-    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let mut open = digits_open(ui);
+    if open {
+        digits_view(ui, text);
+    }
     let digits = text.bytes().filter(u8::is_ascii_digit).count();
     let label = if open {
         "hide digits".to_string()
@@ -340,9 +347,19 @@ fn show_all(ui: &mut egui::Ui, shortened: bool, text: &str) -> bool {
             copy = true;
         }
     });
-    if !open {
-        return copy;
-    }
+    copy
+}
+
+const SHOW_ALL_ID: &str = "show-all-digits";
+
+fn digits_open(ui: &egui::Ui) -> bool {
+    let id = egui::Id::unique(SHOW_ALL_ID);
+    ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false)
+}
+
+/// Every digit, in rows laid out only while visible: one galley of a million digits would
+/// take far too long every frame.
+fn digits_view(ui: &mut egui::Ui, text: &str) {
     let font = mono(14.0);
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
     let max_height = ui.ctx().content_rect().height() * 0.4;
@@ -352,6 +369,9 @@ fn show_all(ui: &mut egui::Ui, shortened: bool, text: &str) -> bool {
         let rows = text.len().div_ceil(per_row);
         egui::ScrollArea::vertical()
             .max_height(max_height)
+            // Inside the central panel's own scroll area the available height is whatever is
+            // left on screen, which can be a few rows: ask for the full height regardless.
+            .min_scrolled_height(max_height.min(rows as f32 * row_h))
             .auto_shrink([false, true])
             .show_rows(ui, row_h, rows, |ui, range| {
                 for row in range {
@@ -363,7 +383,6 @@ fn show_all(ui: &mut egui::Ui, shortened: bool, text: &str) -> bool {
                 }
             });
     });
-    copy
 }
 
 /// The live result, right-aligned: `x = ` before it when the input assigns a variable, so it's
