@@ -122,7 +122,7 @@ impl App {
 
     /// Every step, not just the search matches (R-49). There's no file dialog: the file goes
     /// to Documents with a timestamped name, and the toast says where.
-    fn export(&mut self, ctx: &egui::Context, format: history::Export) {
+    pub(super) fn export(&mut self, ctx: &egui::Context, format: history::Export) {
         let Some(dir) = history::export_dir() else {
             self.toast(ctx, "Export failed: no home folder");
             return;

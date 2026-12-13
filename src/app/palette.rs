@@ -4,13 +4,14 @@
 use super::App;
 use super::programmer::Base;
 use super::widgets::{DIM, mono};
-use crate::engine::FUNCTIONS;
+use crate::engine::{FUNCTIONS, decimal};
+use crate::history::Export;
 use eframe::egui::{self, Key, Modifiers, Sense};
 
 const ROW_HEIGHT: f32 = 26.0;
 const LIST_HEIGHT: f32 = 340.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Command {
     ToggleHistory,
     ToggleKeypad,
@@ -24,15 +25,21 @@ pub enum Command {
     Undo,
     Redo,
     Prune,
+    ToggleOnTop,
+    ToggleCompact,
+    SearchHistory,
+    Export(Export),
     /// Insert `name(` at the cursor, wrapping a selection.
     InsertFunction(&'static str),
     InsertConstant(&'static str),
+    InsertVariable(String),
+    DeleteVariable(String),
 }
 
 struct Entry {
     command: Command,
-    name: &'static str,
-    desc: &'static str,
+    name: String,
+    desc: String,
     key: &'static str,
 }
 
@@ -66,6 +73,11 @@ const ACTIONS: &[(Command, &str, &str, &str)] = &[
     (Command::Undo, "Undo", "Undo the last input edit", "Ctrl+Z"),
     (Command::Redo, "Redo", "Redo an undone input edit", "Ctrl+Y"),
     (Command::Prune, "Prune history…", "Delete old steps to save space", ""),
+    (Command::SearchHistory, "Search history", "Filter history by expression, result or note", "Ctrl+F"),
+    (Command::Export(Export::Csv), "Export history as CSV", "Every step, to Documents", ""),
+    (Command::Export(Export::Json), "Export history as JSON", "Every step, to Documents", ""),
+    (Command::ToggleOnTop, "Toggle always on top", "Keep the window above other apps", "Ctrl+T"),
+    (Command::ToggleCompact, "Toggle compact mode", "Input and result only", "Alt+C"),
 ];
 
 const CONSTANTS: &[(&str, &str)] = &[
@@ -74,27 +86,45 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("tau", "6.28318…, 2 pi"),
 ];
 
-/// Actions first, then functions, then constants: the order shown for an empty query.
-fn entries() -> Vec<Entry> {
-    let actions = ACTIONS.iter().map(|&(command, name, desc, key)| Entry {
+/// Actions first, then the user's variables, functions and constants: the order shown for an
+/// empty query. `vars` is (name, value text), sorted.
+fn entries(vars: &[(String, String)]) -> Vec<Entry> {
+    let entry = |command, name: &str, desc: &str, key| Entry {
         command,
-        name,
-        desc,
+        name: name.to_string(),
+        desc: desc.to_string(),
         key,
+    };
+    let actions = ACTIONS
+        .iter()
+        .map(|(command, name, desc, key)| entry(command.clone(), name, desc, key));
+    let variables = vars.iter().flat_map(|(name, value)| {
+        [
+            entry(
+                Command::InsertVariable(name.clone()),
+                name,
+                &format!("= {value}"),
+                "",
+            ),
+            entry(
+                Command::DeleteVariable(name.clone()),
+                &format!("Delete variable {name}"),
+                &format!("= {value}"),
+                "",
+            ),
+        ]
     });
-    let functions = FUNCTIONS.iter().map(|&(name, desc)| Entry {
-        command: Command::InsertFunction(name),
-        name,
-        desc,
-        key: "",
-    });
-    let constants = CONSTANTS.iter().map(|&(name, desc)| Entry {
-        command: Command::InsertConstant(name),
-        name,
-        desc,
-        key: "",
-    });
-    actions.chain(functions).chain(constants).collect()
+    let functions = FUNCTIONS
+        .iter()
+        .map(|&(name, desc)| entry(Command::InsertFunction(name), name, desc, ""));
+    let constants = CONSTANTS
+        .iter()
+        .map(|&(name, desc)| entry(Command::InsertConstant(name), name, desc, ""));
+    actions
+        .chain(variables)
+        .chain(functions)
+        .chain(constants)
+        .collect()
 }
 
 /// How well `query` matches `target` as a case-insensitive subsequence, or None if it doesn't.
@@ -148,7 +178,7 @@ fn filter(entries: Vec<Entry>, query: &str) -> Vec<Entry> {
     let mut scored: Vec<_> = entries
         .into_iter()
         .filter_map(|e| {
-            let s = score(&query, e.name)
+            let s = score(&query, &e.name)
                 .or_else(|| e.desc.to_lowercase().contains(&query).then_some(-10_000))?;
             Some((s, e))
         })
@@ -177,7 +207,13 @@ impl App {
                 i.consume_key(Modifiers::NONE, Key::Enter),
             )
         });
-        let shown = filter(entries(), &palette.query);
+        let mut vars: Vec<(String, String)> = self
+            .vars
+            .iter()
+            .map(|(name, v)| (name.clone(), decimal(v, 16)))
+            .collect();
+        vars.sort();
+        let shown = filter(entries(&vars), &palette.query);
         let moved = up || down;
         if up {
             palette.selected = palette.selected.saturating_sub(1);
@@ -187,7 +223,7 @@ impl App {
         }
         palette.selected = palette.selected.min(shown.len().saturating_sub(1));
         let mut run = if enter {
-            shown.get(palette.selected).map(|e| e.command)
+            shown.get(palette.selected).map(|e| e.command.clone())
         } else {
             None
         };
@@ -219,7 +255,7 @@ impl App {
                             row.scroll_to_me(None);
                         }
                         if row.clicked() {
-                            run = Some(e.command);
+                            run = Some(e.command.clone());
                         }
                     }
                 });
@@ -262,6 +298,23 @@ impl App {
             Command::InsertConstant(name) => {
                 self.edit_input(ctx, |input, sel| super::keypad::insert(input, sel, name));
             }
+            Command::InsertVariable(name) => {
+                self.edit_input(ctx, |input, sel| super::keypad::insert(input, sel, &name));
+            }
+            Command::DeleteVariable(name) => {
+                self.vars.remove(&name);
+                self.vars_changed();
+                self.toast(ctx, format!("Deleted {name}"));
+            }
+            Command::ToggleOnTop => self.toggle_on_top(),
+            Command::ToggleCompact => self.set_compact(!self.window.compact),
+            Command::SearchHistory => {
+                if !self.history_shown() {
+                    self.toggle_history();
+                }
+                super::history_panel::focus_search(ctx);
+            }
+            Command::Export(format) => self.export(ctx, format),
         }
     }
 }
@@ -289,7 +342,7 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
         key,
         DIM,
     );
-    let name = painter.layout_no_wrap(e.name.to_string(), mono(14.0), text);
+    let name = painter.layout_no_wrap(e.name.clone(), mono(14.0), text);
     let name_right = rect.left() + pad + name.size().x;
     painter.galley(
         egui::pos2(rect.left() + pad, rect.center().y - name.size().y / 2.0),
@@ -297,7 +350,7 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
         text,
     );
     let body = egui::TextStyle::Body.resolve(ui.style());
-    let desc = painter.layout_no_wrap(e.desc.to_string(), body, DIM);
+    let desc = painter.layout_no_wrap(e.desc.clone(), body, DIM);
     let clip = egui::Rect::from_x_y_ranges(name_right + 12.0..=key_left - 12.0, rect.y_range());
     painter
         .with_clip_rect(clip.intersect(painter.clip_rect()))
@@ -313,8 +366,12 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
 mod tests {
     use super::*;
 
-    fn names(query: &str) -> Vec<&'static str> {
-        filter(entries(), query).iter().map(|e| e.name).collect()
+    fn names(query: &str) -> Vec<String> {
+        let vars = [("size".to_string(), "1.5".to_string())];
+        filter(entries(&vars), query)
+            .into_iter()
+            .map(|e| e.name)
+            .collect()
     }
 
     #[test]
@@ -342,7 +399,7 @@ mod tests {
 
     #[test]
     fn descriptions_match_as_a_fallback() {
-        assert!(names("root").contains(&"sqrt"));
+        assert!(names("root").iter().any(|n| n == "sqrt"));
         assert!(names("xyzzy").is_empty());
     }
 
@@ -350,17 +407,23 @@ mod tests {
     fn every_function_and_constant_is_listed() {
         let all = names("");
         for (name, _) in FUNCTIONS {
-            assert!(all.contains(name), "{name}");
+            assert!(all.iter().any(|n| n == name), "{name}");
         }
-        for name in ["pi", "e", "tau"] {
-            assert!(all.contains(&name), "{name}");
+        for name in ["pi", "e", "tau", "size", "Delete variable size"] {
+            assert!(all.iter().any(|n| n == name), "{name}");
         }
+    }
+
+    #[test]
+    fn variables_rank_by_name() {
+        assert_eq!(names("siz")[0], "size");
+        assert!(names("del size").contains(&"Delete variable size".to_string()));
     }
 
     #[test]
     fn every_inserted_name_evaluates() {
         let settings = crate::engine::Settings::default();
-        for e in entries() {
+        for e in entries(&[]) {
             if let Command::InsertConstant(name) = e.command {
                 assert!(crate::engine::eval(name, None, &settings).is_ok(), "{name}");
             }

@@ -100,7 +100,7 @@ impl App {
     }
 
     /// Save the variables, and re-evaluate: the input may use one that just went away.
-    fn vars_changed(&mut self) {
+    pub(super) fn vars_changed(&mut self) {
         self.save_vars();
         self.evaluate();
     }

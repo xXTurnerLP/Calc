@@ -130,7 +130,7 @@ impl App {
         self.window.applied_compact = compact;
     }
 
-    fn toggle_on_top(&mut self) {
+    pub(super) fn toggle_on_top(&mut self) {
         self.window.on_top = !self.window.on_top;
         self.save_state("on_top", if self.window.on_top { "1" } else { "0" });
     }
