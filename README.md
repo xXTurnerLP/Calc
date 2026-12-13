@@ -18,6 +18,12 @@ Download the latest archive from the **Releases** page:
 
 It is a single portable executable with nothing else to install.
 
+## Window
+
+- **Ctrl+Alt+Space** shows or hides Calc from any app; Esc on an empty input hides it.
+  On Linux this works on X11. Under Wayland, bind a shortcut in your desktop settings instead.
+- **Ctrl+T** keeps the window on top, **Alt+C** switches to a compact input-and-result window.
+
 ## Build from source
 
 ```sh

@@ -8,7 +8,10 @@ mod programmer;
 mod undo;
 mod vars_panel;
 mod widgets;
+mod window;
 mod worker;
+
+pub use window::viewport;
 
 use crate::engine::{self, AngleUnit, Settings, Value};
 use crate::history::{self, History, NewStep, Step};
@@ -82,6 +85,7 @@ pub struct App {
     /// The expression input's char cursor as of the last frame, for undo snapshots.
     cursor: usize,
     undo: undo::Undo,
+    window: window::WindowState,
 }
 
 struct Current {
@@ -172,8 +176,10 @@ impl App {
             move_cursor_to_end: true,
             cursor: 0,
             undo: undo::Undo::default(),
+            window: window::WindowState::default(),
         };
         app.restore();
+        app.restore_window(&cc.egui_ctx);
         app.evaluate();
         app
     }
@@ -516,7 +522,9 @@ impl App {
     /// Ctrl+H toggles what's on screen: the remembered side panel when it fits, otherwise a
     /// bottom panel for this session only, so a narrow window never changes the saved choice.
     fn toggle_history(&mut self) {
-        if self.history_fits {
+        if self.window.compact {
+            self.set_compact(false);
+        } else if self.history_fits {
             self.show_history = !self.show_history;
             self.save_state("show_history", if self.show_history { "1" } else { "0" });
         } else {
@@ -533,6 +541,9 @@ impl App {
     }
 
     fn toggle_keypad(&mut self) {
+        if self.window.compact {
+            return self.set_compact(false);
+        }
         self.show_keypad = !self.show_keypad;
         self.save_state("show_keypad", if self.show_keypad { "1" } else { "0" });
     }
@@ -542,7 +553,7 @@ impl App {
             return;
         };
         let size = rect.size();
-        if self.saved_window_size != Some(size) {
+        if self.saved_window_size != Some(size) && self.may_save_window_size(size) {
             self.saved_window_size = Some(size);
             self.save_state(WINDOW_SIZE_KEY, &format!("{},{}", size.x, size.y));
         }
@@ -636,6 +647,8 @@ impl App {
             self.end_search(ctx, escape);
         } else if enter {
             self.commit();
+        } else if escape && self.esc_hides() {
+            window::hide(ctx);
         } else if escape {
             self.recall = None;
             self.set_input(String::new());
@@ -671,6 +684,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Also runs while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.hotkey_logic(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.take_result(Duration::ZERO);
@@ -679,12 +697,19 @@ impl eframe::App for App {
             self.narrow_history = false;
         }
         self.shortcuts(&ctx);
+        self.window_shortcuts(&ctx);
         self.remember_window_size(&ctx);
 
         if let Some(warning) = &self.db_warning {
             egui::Panel::top("warning").show(ui, |ui| {
                 ui.label(egui::RichText::new(warning).color(widgets::WARN));
             });
+        }
+        if self.window.compact {
+            self.compact_ui(ui);
+            self.draw_toast(&ctx);
+            self.apply_window(&ctx);
+            return;
         }
         // R-62: wide windows put history | centre | keypad side by side. As the window narrows,
         // the keypad moves below the programmer panel first, then history leaves the side and
@@ -748,5 +773,6 @@ impl eframe::App for App {
         self.palette_dialog(&ctx);
         self.note_dialog(&ctx);
         self.draw_toast(&ctx);
+        self.apply_window(&ctx);
     }
 }
