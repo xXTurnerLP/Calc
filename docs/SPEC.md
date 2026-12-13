@@ -80,10 +80,10 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-61 | P0 | **Restore state** on start: window size and position, panel layout, toggles, and the unfinished input line. |
 | R-62 | P0 | **Responsive layout:** wide = input/result + programmer panel + keypad + history side by side; narrow = panels collapse into a stack or drawer. Rules: history is a left side panel when the window is ≥ 720 px wide (shown per the saved Ctrl+H choice); narrower, it hides, and Ctrl+H opens it as a bottom panel for that session only. The keypad is a fixed right side panel when the centre keeps ≥ 360 px next to it, otherwise it goes below the programmer panel. Everything stays usable at the 360×240 minimum (vertical scroll). |
 | R-63 | P0 | **Keypad.** Mouse-usable buttons cover digits, operators, scientific functions, and bit operations, each with a shortcut tooltip. Buttons edit the input line at its cursor (never a mode); function keys insert `name(` and wrap a selection; = commits like Enter. Shown/hidden with Alt+K. |
-| R-64 | P1 | **Command palette** (Ctrl+K) with fuzzy search over every function, setting, and action. |
+| R-64 | P1 | **Command palette** (Ctrl+K) with fuzzy search over every function, setting, and action. Lists every action (with its shortcut, if any), every function (inserts `name(` at the cursor, wrapping a selection, like the keypad) and the constants pi, e, tau. Matching is a case-insensitive subsequence of the name, ranking prefixes, then contiguous matches, then word starts (`ts` finds Toggle signed); a description containing the query matches last (`root` finds sqrt). Up/Down select, Enter or a click runs and closes, Esc or a click outside closes; the expression input keeps its text and cursor. |
 | R-65 | P1 | **Always-on-top toggle** and **compact mode** (input + result only). |
 | R-66 | P1 | **Global hotkey** to show or hide the window from anywhere. App stays in the tray. Esc on empty input hides the window. Linux: works on X11; under Wayland, global hotkeys need the desktop's own shortcut settings, so we document that. |
-| R-67 | P1 | **Undo/redo** for input edits (Ctrl+Z / Ctrl+Y). |
+| R-67 | P1 | **Undo/redo** for input edits (Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z), including programmatic ones (keypad, history clicks, recall, bit grid, paste, commit). Typing groups into one step per word (a new step at an operator, space or paren, a switch between typing and deleting, or a pause over 1 s); every other change is a step of its own. Ctrl+Z right after Enter brings the committed expression back into the input (the step stays in history). Session only, 200 steps. |
 | R-68 | P2 | Settings UI for themes, fonts, and grouping style. |
 
 ## 6. Default keyboard map (draft)
@@ -100,10 +100,10 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | Alt+A | Cycle angle unit |
 | Ctrl+H | Show/hide history |
 | Alt+K | Show/hide keypad |
-| Ctrl+K | Command palette |
+| Ctrl+K | Command palette (Up/Down, Enter runs, Esc closes) |
 | Ctrl+F | Search history |
 | Ctrl+T | Always on top |
-| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) | Undo / redo input edits; Ctrl+Z after Enter brings the committed expression back |
 
 ## 7. Non-functional
 

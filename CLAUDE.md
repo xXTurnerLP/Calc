@@ -30,7 +30,7 @@ src/
   engine/        pure, UI-free, fully unit-tested
     lexer.rs     text -> tokens (with spans for error highlighting)
     parser.rs    tokens -> AST (Pratt parser)
-    eval.rs      AST -> Value
+    eval.rs      AST -> Value; FUNCTIONS lists every function
     paste.rs     smart paste: pasted numbers (1,234 / 0xFFu32 / FFh) -> input text
     value.rs     number type wrapper (arbitrary precision) + int views
     format.rs    Value -> decimal display string
@@ -45,6 +45,8 @@ src/
     programmer.rs     bases, word size/signedness/wrap, bit grid, float rows
     keypad.rs    button grid that edits the input at its cursor
     vars_panel.rs     variables list: click to type a name, copy, delete
+    palette.rs   Ctrl+K command palette: Command enum, fuzzy filter, run
+    undo.rs      undo/redo stack for the input, coalescing typing into steps
     widgets.rs   palette + small shared drawing helpers
 ```
 

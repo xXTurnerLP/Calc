@@ -3,7 +3,9 @@
 mod history_panel;
 mod input;
 mod keypad;
+mod palette;
 mod programmer;
+mod undo;
 mod vars_panel;
 mod widgets;
 mod worker;
@@ -69,11 +71,15 @@ pub struct App {
     /// While dragging across the bit grid: the state being painted onto each bit.
     bit_drag: Option<bool>,
     prune: Option<history_panel::PruneDialog>,
+    palette: Option<palette::Palette>,
     /// A short confirmation like "Copied hex", shown until the given time.
     toast: Option<(String, f64)>,
     saved_window_size: Option<egui::Vec2>,
     /// Set after replacing the input programmatically, so typing continues at the end.
     move_cursor_to_end: bool,
+    /// The expression input's char cursor as of the last frame, for undo snapshots.
+    cursor: usize,
+    undo: undo::Undo,
 }
 
 struct Current {
@@ -145,9 +151,12 @@ impl App {
             float_bits: false,
             bit_drag: None,
             prune: None,
+            palette: None,
             toast: None,
             saved_window_size: None,
             move_cursor_to_end: true,
+            cursor: 0,
+            undo: undo::Undo::default(),
         };
         app.restore();
         app.evaluate();
@@ -252,9 +261,36 @@ impl App {
         self.toast(ctx, format!("Copied {what}"));
     }
 
+    /// Replace the input programmatically. Every such change is one undo step (R-67).
     fn set_input(&mut self, text: String) {
-        self.input = text;
+        if text != self.input {
+            let before = undo::Snapshot {
+                text: std::mem::replace(&mut self.input, text),
+                cursor: self.cursor,
+            };
+            self.undo.push(before);
+        }
         self.input_changed();
+    }
+
+    /// Ctrl+Z / Ctrl+Y on the expression input (R-67).
+    fn undo(&mut self, ctx: &egui::Context, redo: bool) {
+        let current = undo::Snapshot {
+            text: self.input.clone(),
+            cursor: self.cursor,
+        };
+        let state = if redo {
+            self.undo.redo(current)
+        } else {
+            self.undo.undo(current)
+        };
+        let Some(state) = state else {
+            return;
+        };
+        self.recall = None;
+        self.input = state.text;
+        self.input_changed();
+        self.set_cursor(ctx, state.cursor);
     }
 
     fn input_changed(&mut self) {
@@ -487,12 +523,20 @@ impl App {
     /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use programmer::Base;
-        let dialog_open = self.prune.is_some();
+        let dialog_open = self.prune.is_some() || self.palette.is_some();
         let browsing = self.input.is_empty() || self.recall.is_some();
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut copy_base = None;
         let mut word_bits = None;
+        let (mut undo, mut redo, mut ctrl_k) = (false, false, false);
         let (enter, escape, alt_a, alt_s, alt_k, ctrl_h, up, down) = ctx.input_mut(|i| {
+            // Consumed before the text field sees them, so egui's own undo never runs: it
+            // misses programmatic changes. Ctrl+Z also matches Ctrl+Shift+Z, so redo goes first.
+            if !dialog_open {
+                redo =
+                    i.consume_key(ctrl_shift, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y);
+                undo = i.consume_key(Modifiers::COMMAND, Key::Z);
+            }
             for (key, base) in [
                 (Key::H, Base::Hex),
                 (Key::D, Base::Dec),
@@ -529,6 +573,9 @@ impl App {
             let alt_a = alt(i, Key::A, "a");
             let alt_s = alt(i, Key::S, "s");
             let alt_k = alt(i, Key::K, "k");
+            if self.prune.is_none() {
+                ctrl_k = i.consume_key(Modifiers::COMMAND, Key::K);
+            }
             // If Alt is still held, any text is a stray from an Alt shortcut. AltGr arrives as
             // Ctrl+Alt and must keep typing (it's how many layouts type @ { } [ ]).
             if i.modifiers.alt && !i.modifiers.ctrl {
@@ -547,6 +594,12 @@ impl App {
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowDown),
             )
         });
+        if ctrl_k {
+            self.toggle_palette();
+        }
+        if undo || redo {
+            self.undo(ctx, redo);
+        }
         if enter {
             self.commit();
         }
@@ -653,6 +706,7 @@ impl eframe::App for App {
                 });
         });
         self.prune_dialog(&ctx);
+        self.palette_dialog(&ctx);
         self.draw_toast(&ctx);
     }
 }
