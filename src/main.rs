@@ -8,7 +8,7 @@ mod history;
 fn main() -> eframe::Result {
     let (db, warning) = open_history();
     let options = eframe::NativeOptions {
-        viewport: app::viewport(&db),
+        viewport: app::viewport(&db).with_icon(std::sync::Arc::new(app::icon::window_icon())),
         ..Default::default()
     };
     eframe::run_native(

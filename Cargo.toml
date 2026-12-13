@@ -6,6 +6,10 @@ description = "A dark, keyboard-first developer calculator"
 license = "MIT"
 repository = "https://github.com/xXTurnerLP/Calc"
 
+# The exe icon and version info in Explorer (Windows only, see build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dependencies]
 dashu = "0.6.3"
 eframe = "0.38.0"

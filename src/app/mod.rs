@@ -1,6 +1,7 @@
 //! App state and actions. Drawing lives in the submodules, which can see these private fields.
 
 mod history_panel;
+pub mod icon;
 mod input;
 mod keypad;
 mod palette;
