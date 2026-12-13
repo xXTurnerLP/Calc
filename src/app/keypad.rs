@@ -120,8 +120,9 @@ impl App {
             .find(|&n| n as f32 * cluster_w(KEY_MIN_W) + (n - 1) as f32 * CLUSTER_GAP <= avail)
             .unwrap_or(1);
         let per_cluster = (avail - (columns - 1) as f32 * CLUSTER_GAP) / columns as f32;
-        let key_w =
-            ((per_cluster - (COLS - 1) as f32 * GAP) / COLS as f32).clamp(KEY_MIN_W, KEY_MAX_W);
+        let key_w = ((per_cluster - (COLS - 1) as f32 * GAP) / COLS as f32)
+            .floor()
+            .clamp(KEY_MIN_W, KEY_MAX_W);
         let size = Vec2::new(key_w, KEY_H);
 
         let layout: &[&[&[Key]]] = match columns {
@@ -134,7 +135,8 @@ impl App {
             ui.spacing_mut().item_spacing = Vec2::splat(GAP);
             for (c, column) in layout.iter().enumerate() {
                 if c > 0 {
-                    ui.add_space(CLUSTER_GAP - GAP);
+                    // Item spacing already adds GAP on each side of this space.
+                    ui.add_space(CLUSTER_GAP - 2.0 * GAP);
                 }
                 ui.vertical(|ui| {
                     for (i, cluster) in column.iter().enumerate() {

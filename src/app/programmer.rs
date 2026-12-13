@@ -79,7 +79,7 @@ impl App {
     pub(super) fn programmer_panel(&mut self, ui: &mut egui::Ui) {
         let w = self.word();
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for bits in WORD_SIZES {
                 let label = RichText::new(bits.to_string()).font(mono(13.0));
                 let key = WORD_SIZES.iter().position(|&b| b == bits).unwrap() + 1;
@@ -243,7 +243,7 @@ impl App {
             );
             ui.add(
                 egui::Label::new(RichText::new(&text).font(mono(15.0)))
-                    .truncate()
+                    .wrap()
                     .selectable(false),
             );
             if let Some(other) = other {
@@ -413,7 +413,11 @@ fn name(width: Width) -> &'static str {
 
 /// A clickable row that outlines itself on hover, like the base rows.
 fn copy_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    let response = ui.horizontal(contents).response.interact(Sense::click());
+    // Wrapped, so a 64-bit BIN row breaks between nibble groups in a narrow window.
+    let response = ui
+        .horizontal_wrapped(contents)
+        .response
+        .interact(Sense::click());
     if response.hovered() {
         ui.painter().rect_stroke(
             response.rect.expand(1.0),

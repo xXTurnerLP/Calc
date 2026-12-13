@@ -606,9 +606,14 @@ impl eframe::App for App {
                 .show(ui, |ui| self.history_panel(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
+            let width = ui.available_width();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // Keep the content clear of the (floating) scroll bar, so right-aligned
+                    // results don't sit under it, and never wider than the window.
+                    let bar = ui.spacing().scroll;
+                    ui.set_max_width(width - bar.bar_width - bar.bar_outer_margin - 2.0);
                     self.input_area(ui);
                     ui.add_space(8.0);
                     ui.separator();
