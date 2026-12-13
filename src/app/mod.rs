@@ -49,6 +49,8 @@ pub struct App {
     /// Enter was pressed while evaluating: commit as soon as the result arrives. Any newer
     /// evaluation clears it, so a result for other input is never committed.
     commit_when_ready: bool,
+    /// Input text the user chose to compute despite its size (R-10). Editing the input ends it.
+    compute_anyway: Option<String>,
     /// The variable the current input assigns (`x = …`), stored on commit (R-11).
     assign: Option<String>,
     /// The unit label of the preview (`in MiB`): shown after the number and stored in the
@@ -159,6 +161,7 @@ impl App {
             worker: worker::Worker::spawn(move || ctx.request_repaint()),
             evaluating: false,
             commit_when_ready: false,
+            compute_anyway: None,
             assign: None,
             unit: None,
             vars: HashMap::new(),
@@ -353,22 +356,62 @@ impl App {
             }
         }
         let ans = self.current.as_ref().map(|c| c.value.clone());
+        let mut settings = self.settings.clone();
+        if self.compute_anyway.as_ref() == Some(&self.input) {
+            settings.max_bits = engine::MAX_BITS_CONFIRMED;
+        } else {
+            self.compute_anyway = None;
+        }
         self.worker.request(worker::Request {
             input: self.input.clone(),
             ans,
             vars: self.vars.clone(),
             steps,
-            settings: self.settings.clone(),
+            settings,
         });
         self.evaluating = true;
         self.take_result(FAST_RESULT);
     }
 
-    /// Apply the worker's result for the current input if it arrives within `wait`.
-    fn take_result(&mut self, wait: Duration) {
-        if !self.evaluating {
+    /// The current input's result would be huge: about this many digits (R-10).
+    fn too_large(&self) -> Option<u64> {
+        let e = self.error.as_ref().filter(|_| !self.evaluating)?;
+        e.too_large
+    }
+
+    /// Evaluate the current input despite its size, and commit it when done if `commit` (R-10).
+    fn compute_anyway(&mut self, commit: bool) {
+        if self.too_large().is_none() {
             return;
         }
+        self.compute_anyway = Some(self.input.clone());
+        self.evaluate();
+        if commit {
+            self.commit();
+        }
+    }
+
+    /// Stop the evaluation in progress, keeping the input.
+    fn stop(&mut self) {
+        self.worker.cancel();
+        self.evaluating = false;
+        self.commit_when_ready = false;
+        self.compute_anyway = None;
+        self.error = Some(engine::Error {
+            msg: "stopped: edit the input to try again".into(),
+            span: 0..0,
+            too_large: None,
+        });
+    }
+
+    /// Apply the worker's result for the current input if it arrives within `wait`.
+    fn take_result(&mut self, wait: Duration) {
+        // Polled even when idle, so a superseded thread's reply is dropped as soon as it ends.
+        let wait = if self.evaluating {
+            wait
+        } else {
+            Duration::ZERO
+        };
         let Some(outcome) = self.worker.result(wait) else {
             return;
         };
@@ -404,7 +447,12 @@ impl App {
             .as_ref()
             .and_then(|c| engine::expand_ans(&expr, &c.full_expr))
             .unwrap_or_else(|| expr.clone());
-        let stored = value.to_storage();
+        // The worker's text of an exact integer is its numerator: reusing it saves writing out a
+        // huge result again on the UI thread (R-10).
+        let stored = match &value {
+            Value::Exact(r) if r.is_int() => format!("{text}/1"),
+            _ => value.to_storage(),
+        };
         let result = match self.unit {
             Some(unit) => format!("{text} {unit}"),
             None => text.clone(),
@@ -429,11 +477,14 @@ impl App {
             self.vars.insert(name, value.clone());
             self.save_vars();
         }
-        self.set_current(Current {
-            id: Some(id),
-            full_expr,
-            value,
-        });
+        self.set_current(
+            Current {
+                id: Some(id),
+                full_expr,
+                value,
+            },
+            &stored,
+        );
         self.reload_history();
         self.recall = None;
         self.set_input(String::new());
@@ -449,18 +500,20 @@ impl App {
         self.save_state("vars", &saved.join("\n"));
     }
 
-    fn set_current(&mut self, current: Current) {
+    /// `stored` is the value in storage form, which callers already have: writing out a huge
+    /// value again would stall the UI (R-10).
+    fn set_current(&mut self, current: Current, stored: &str) {
         let id = current.id.map(|id| id.to_string()).unwrap_or_default();
         self.save_state("current", &id);
         self.save_state("ans_expr", &current.full_expr);
-        self.save_state("ans_value", &current.value.to_storage());
+        self.save_state("ans_value", stored);
         self.current = Some(current);
     }
 
     /// Continue from an older step: the next commit branches off it (R-42).
     fn continue_from(&mut self, step: &Step) {
         if let Some(current) = Current::from_step(step) {
-            self.set_current(current);
+            self.set_current(current, &step.value);
             self.evaluate();
         }
     }
@@ -572,6 +625,8 @@ impl App {
         let mut copy_base = None;
         let mut word_bits = None;
         let (mut undo, mut redo, mut ctrl_k) = (false, false, false);
+        let ctrl_enter =
+            !dialog_open && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let (enter, escape, alt_a, alt_s, alt_k, ctrl_h, ctrl_f, up, down) = ctx.input_mut(|i| {
             // Consumed before the text field sees them, so egui's own undo never runs: it
             // misses programmatic changes. Ctrl+Z also matches Ctrl+Shift+Z, so redo goes first.
@@ -647,6 +702,8 @@ impl App {
         }
         if searching && (enter || escape) {
             self.end_search(ctx, escape);
+        } else if ctrl_enter || (enter && self.too_large().is_some()) {
+            self.compute_anyway(enter);
         } else if enter {
             self.commit();
         } else if escape && !self.panel.selected.is_empty() {

@@ -5,13 +5,14 @@ use super::lexer::{Op, Tok, lex};
 use super::parser::{Expr, Kind, op_symbol, parse};
 use super::value::Value;
 use super::word::Word;
-use dashu::base::{Abs, BitTest, CubicRoot, Gcd, SquareRoot, UnsignedAbs};
+use dashu::base::{Abs, BitTest, CubicRoot, EstimatedLog2, Gcd, SquareRoot, UnsignedAbs};
 use dashu::float::round::mode::HalfAway;
 use dashu::float::{Context, DBig, FpResult};
 use dashu::integer::{IBig, UBig};
 use dashu::rational::RBig;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AngleUnit {
@@ -26,7 +27,8 @@ pub struct Settings {
     pub angle: AngleUnit,
     /// Significant digits shown for inexact results.
     pub digits: usize,
-    /// Results larger than this many bits are refused instead of freezing the app (R-10).
+    /// Results estimated larger than this many bits are refused before computing them, with an
+    /// error that can be confirmed to compute anyway (R-10).
     pub max_bits: usize,
     /// Word size (8/16/32/64) for the word functions (`rol`, `clz`, …), the panel views, and wrap.
     pub word_bits: u32,
@@ -52,6 +54,12 @@ impl Default for Settings {
 /// Extra digits computed beyond what's displayed, so rounding noise never shows.
 const GUARD_DIGITS: usize = 10;
 
+/// The hard ceiling: `max_bits` once the user confirms a huge result (R-10). 2^24 bits is about
+/// 5 million digits, which take ~2.5 s to write out and ~1 s to read back from storage (decimal
+/// conversion grows faster than linearly: 20 million digits take 15 s and 5 s). Larger results
+/// are refused outright.
+pub const MAX_BITS_CONFIRMED: usize = 1 << 24;
+
 /// What an expression can refer to besides built-in names (R-11).
 pub struct Env<'a> {
     /// The previous result, used by `ans` and leading-operator chaining.
@@ -59,6 +67,9 @@ pub struct Env<'a> {
     pub vars: &'a HashMap<String, Value>,
     /// Results of the history steps the input refers to as `#id` (see `step_refs`).
     pub steps: &'a HashMap<i64, Value>,
+    /// Set from another thread to stop a superseded evaluation early (R-10). Checked between
+    /// AST nodes and inside long loops; a single huge bignum operation still runs to its end.
+    pub cancel: Option<&'a AtomicBool>,
 }
 
 /// A successful evaluation. `assign` is the variable name for `name = expr`.
@@ -79,6 +90,7 @@ pub fn eval(src: &str, ans: Option<&Value>, settings: &Settings) -> Result<Value
         ans,
         vars: &none.0,
         steps: &none.1,
+        cancel: None,
     };
     eval_in(src, &env, settings).map(|o| o.value)
 }
@@ -162,6 +174,7 @@ struct Evaluator<'a> {
 
 impl Evaluator<'_> {
     fn eval(&self, e: &Expr) -> Res {
+        self.check_cancel(&e.span)?;
         match &e.kind {
             Kind::Num(n) => Ok(Value::Exact(n.clone())),
             Kind::Ans => self.ans(&e.span),
@@ -230,15 +243,33 @@ impl Evaluator<'_> {
             .map_err(|_| Error::new(format!("{what} is undefined here"), span.clone()))
     }
 
+    /// Refuse a result estimated at `bits` over the limit before computing it. Up to
+    /// `MAX_BITS_CONFIRMED` the error can be confirmed (R-10); beyond that it can't.
     fn too_large(&self, bits: f64, span: &Range<usize>) -> Result<(), Error> {
-        if bits > self.settings.max_bits as f64 {
-            let digits = bits * std::f64::consts::LOG10_2;
+        if bits <= self.settings.max_bits as f64 {
+            return Ok(());
+        }
+        let digits = bits * std::f64::consts::LOG10_2;
+        if bits > MAX_BITS_CONFIRMED.max(self.settings.max_bits) as f64 {
             return Err(Error::new(
-                format!("result would have about {digits:.0} digits, which is over the limit"),
+                format!("result would have about {digits:.0} digits, which is too many to compute"),
                 span.clone(),
             ));
         }
-        Ok(())
+        Err(Error {
+            too_large: Some(digits.round() as u64),
+            ..Error::new(
+                format!("result would have about {digits:.0} digits, which is over the limit"),
+                span.clone(),
+            )
+        })
+    }
+
+    fn check_cancel(&self, span: &Range<usize>) -> Result<(), Error> {
+        match self.env.cancel {
+            Some(c) if c.load(Ordering::Relaxed) => Err(Error::new("stopped", span.clone())),
+            _ => Ok(()),
+        }
     }
 
     fn unary(&self, op: Op, v: Value, span: &Range<usize>) -> Res {
@@ -267,9 +298,15 @@ impl Evaluator<'_> {
             nf * nf.log2() - nf * std::f64::consts::LOG2_E
         };
         self.too_large(bits, span)?;
-        Ok(Value::from(IBig::from(
-            (1..=n).map(UBig::from).product::<UBig>(),
-        )))
+        let mut product = UBig::ONE;
+        for i in 1..=n {
+            // Every 1024 steps: cheap next to a bignum multiply, and soon enough to stop.
+            if i % 1024 == 0 {
+                self.check_cancel(span)?;
+            }
+            product *= UBig::from(i);
+        }
+        Ok(Value::from(IBig::from(product)))
     }
 
     fn binary(&self, op: Op, a: Value, b: Value, sa: &Range<usize>, sb: &Range<usize>) -> Res {
@@ -383,9 +420,9 @@ impl Evaluator<'_> {
             }
             return match a {
                 Value::Exact(x) => {
-                    let bits = (bit_len(x.numerator())
-                        + bit_len(&IBig::from(x.denominator().clone())))
-                        as f64;
+                    // x**e stores numerator**e and denominator**e.
+                    let bits =
+                        (x.numerator().log2_est() + x.denominator().log2_est()).max(0.0) as f64;
                     let e_f = i64::try_from(&e).map_or(f64::INFINITY, |e| e.unsigned_abs() as f64);
                     // 0, 1 and -1 stay small whatever the exponent.
                     if !(x.is_zero() || x.numerator().unsigned_abs() == UBig::ONE && x.is_int()) {
@@ -1425,6 +1462,62 @@ mod tests {
     }
 
     #[test]
+    fn huge_results_can_be_confirmed_up_to_the_ceiling() {
+        // 2**10000000 has 3,010,300 digits: over the default limit, under the ceiling.
+        let e = err("2 ** 10000000");
+        assert_eq!(e.too_large, Some(3010300));
+        assert!(err("1 << 10000000").too_large.is_some());
+        // Past the ceiling there's nothing to confirm.
+        assert_eq!(err("2 ** 20000000").too_large, None);
+        assert_eq!(err("100000000!").too_large, None);
+        assert_eq!(err("10 ** 10 ** 10").too_large, None);
+        assert!(err("10 ** 10 ** 10").msg.contains("too many"));
+        // Other errors are never confirmable.
+        assert_eq!(err("1 / 0").too_large, None);
+
+        let raised = Settings {
+            max_bits: MAX_BITS_CONFIRMED,
+            ..Settings::default()
+        };
+        let v = eval("2 ** 10000000", None, &raised).unwrap();
+        assert_eq!(v.to_int().unwrap().bit_len(), 10000001);
+        assert_eq!(
+            eval("100000000!", None, &raised).unwrap_err().too_large,
+            None
+        );
+    }
+
+    #[test]
+    fn a_cancelled_evaluation_stops() {
+        let stop = AtomicBool::new(true);
+        let none = HashMap::new();
+        let env = Env {
+            ans: None,
+            vars: &none,
+            steps: &HashMap::new(),
+            cancel: Some(&stop),
+        };
+        let e = eval_in("1 + 2", &env, &Settings::default()).unwrap_err();
+        assert_eq!(e.msg, "stopped");
+        // Inside the factorial loop too: 500000! would take minutes, so this only passes quickly
+        // if the loop checks the flag.
+        let raised = Settings {
+            max_bits: MAX_BITS_CONFIRMED,
+            ..Settings::default()
+        };
+        let ev = Evaluator {
+            env: &env,
+            settings: &raised,
+            prec: 10,
+        };
+        let e = ev.factorial(&Value::from(500_000), &(0..1)).unwrap_err();
+        assert_eq!(e.msg, "stopped");
+        // The loop still multiplies everything when not stopped (it crosses a check at 1024).
+        assert_eq!(calc("20!"), "2432902008176640000");
+        assert_eq!(calc("2000! / 1999!"), "2000");
+    }
+
+    #[test]
     fn chaining_from_ans() {
         let s = Settings::default();
         let ans = eval("5 + 3", None, &s).unwrap();
@@ -1449,6 +1542,7 @@ mod tests {
             ans: Some(&ans),
             vars,
             steps: &steps,
+            cancel: None,
         };
         eval_in(src, &env, &Settings::default())
     }
@@ -1581,6 +1675,7 @@ mod tests {
             ans: None,
             vars: &vars,
             steps: &HashMap::new(),
+            cancel: None,
         };
         let o = eval_in("1 KiB in B", &env, &wrap).unwrap();
         assert_eq!((o.value, o.unit), (Value::from(0), Some("B")));
