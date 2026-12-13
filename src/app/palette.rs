@@ -25,6 +25,7 @@ pub enum Command {
     EditBase(Base),
     CycleRadixGroups,
     CycleDecSep,
+    CyclePrecision,
     ClearInput,
     Undo,
     Redo,
@@ -79,6 +80,7 @@ const ACTIONS: &[(Command, &str, &str, &str)] = &[
     (Command::EditBase(Base::Bin), "Edit bin row", "Type a binary value; the input follows", ""),
     (Command::CycleRadixGroups, "Cycle hex/bin grouping", "Groups of 4 digits, bytes, none", ""),
     (Command::CycleDecSep, "Cycle decimal separator", "1,000  1_000  1 000  1000", ""),
+    (Command::CyclePrecision, "Cycle precision", "Digits of rounded results: 16 … 1000", ""),
     (Command::ClearInput, "Clear input", "Empty the expression line", "Esc"),
     (Command::Undo, "Undo", "Undo the last input edit", "Ctrl+Z"),
     (Command::Redo, "Redo", "Redo an undone input edit", "Ctrl+Y"),
@@ -307,6 +309,7 @@ impl App {
             },
             Command::CopyBase(base) => self.copy_base(ctx, base),
             Command::EditBase(base) => self.start_row_edit(ctx, base),
+            Command::CyclePrecision => self.cycle_precision(ctx),
             Command::CycleRadixGroups => {
                 let mut g = self.grouping;
                 g.radix = g.radix.next();

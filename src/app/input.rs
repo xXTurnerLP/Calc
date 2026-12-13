@@ -54,6 +54,13 @@ impl App {
             if chip(ui, angle, false).on_hover_text(tip).clicked() {
                 self.cycle_angle();
             }
+            let digits = format!("{} digits", self.settings.digits);
+            let tip = "Significant digits for rounded results like pi or 1/3. Click to change \
+                       (16, 32, 64, 128, 256, 1000); exact integers are always whole";
+            if chip(ui, &digits, false).on_hover_text(tip).clicked() {
+                let ctx = ui.ctx().clone();
+                self.cycle_precision(&ctx);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.window.compact {
                     self.window_buttons(ui);
@@ -162,9 +169,10 @@ impl App {
                 let digits = fit.saturating_sub(7).clamp(12, self.settings.digits);
                 crate::engine::decimal(value, digits)
             };
-            // Integers are only shortened past `shorten`'s limit. Open, the digits view takes
-            // the shortened result's place: it's the same number, and there's rarely room for both.
-            let shortened = int && shown != full;
+            // Integers are only shortened past `shorten`'s limit, rounded results to the width.
+            // Open, the digits view takes the shortened result's place: it's the same number,
+            // and there's rarely room for both.
+            let shortened = shown != full;
             if !(shortened && digits_open(ui)) {
                 let assign = self.assign.as_deref();
                 let response = result_line(ui, assign, &shown, self.unit, color);
@@ -360,14 +368,17 @@ fn show_all(ui: &mut egui::Ui, shortened: bool, text: &str) -> bool {
         format!("show all ({digits} digits)")
     };
     let mut copy = false;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.link(RichText::new(label).color(TEXT_3)).clicked() {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(id, open));
-        }
-        if open && ui.small_button("Copy all").clicked() {
-            copy = true;
-        }
+    // A right-to-left layout straight in the card would take all the height left below it.
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.link(RichText::new(label).color(TEXT_3)).clicked() {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(id, open));
+            }
+            if open && ui.small_button("Copy all").clicked() {
+                copy = true;
+            }
+        });
     });
     copy
 }
@@ -384,7 +395,12 @@ fn digits_open(ui: &egui::Ui) -> bool {
 fn digits_view(ui: &mut egui::Ui, text: &str) {
     let font = mono(BODY);
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
-    let max_height = ui.ctx().content_rect().height() * 0.4;
+    // At most 40% of the window, and never so tall that the "Copy all" row below falls off
+    // the bottom: a compact window is only a few rows high.
+    let window = ui.ctx().content_rect();
+    // Below the view: the link row, then the card's and the window's margins.
+    let below = window.bottom() - ui.cursor().top() - 2.0 * row_h - 3.0 * M;
+    let max_height = (window.height() * 0.4).min(below).max(2.0 * row_h);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         let room = ui.available_width() - ui.spacing().scroll.bar_width - 4.0;
         let per_row = ((room / char_w) as usize).max(10);

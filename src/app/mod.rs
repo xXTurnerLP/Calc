@@ -227,6 +227,10 @@ impl App {
         if let Some(wrap) = self.check(wrap).flatten() {
             self.settings.wrap = wrap != "0";
         }
+        let digits = self.db.state("digits");
+        if let Some(digits) = self.check(digits).flatten().and_then(|d| d.parse().ok()) {
+            self.settings.digits = digits;
+        }
         let grouping = self.db.state("grouping");
         if let Some(grouping) = self.check(grouping).flatten() {
             self.grouping = programmer::Grouping::from_state(&grouping);
@@ -582,6 +586,20 @@ impl App {
         };
         self.set_input(text);
         self.move_cursor_to_end = true;
+    }
+
+    /// Significant digits for rounded results (R-04), in the order a click steps through them.
+    const PRECISIONS: [usize; 6] = [16, 32, 64, 128, 256, 1000];
+
+    fn cycle_precision(&mut self, ctx: &egui::Context) {
+        let next = Self::PRECISIONS
+            .into_iter()
+            .find(|&d| d > self.settings.digits)
+            .unwrap_or(Self::PRECISIONS[0]);
+        self.settings.digits = next;
+        self.save_state("digits", &next.to_string());
+        self.evaluate();
+        self.toast(ctx, format!("Rounded results: {next} significant digits"));
     }
 
     fn cycle_angle(&mut self) {
