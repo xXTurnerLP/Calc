@@ -19,6 +19,8 @@ const COMPACT_MIN_SIZE: [f32; 2] = [300.0, 110.0];
 const ON_TOP_ICON: &str = "⊤";
 const COMPACT_ICON: &str = "⊟";
 const ICON_SIZE: f32 = 14.0;
+/// Shown in messages; keep in step with `Hotkey::register`.
+const HOTKEY_LABEL: &str = "Win+Alt+C";
 
 /// Window state the app changes. Toggles only change the fields; `apply_window` turns any
 /// difference from what the OS window has into viewport commands, once per frame.
@@ -41,20 +43,20 @@ struct Hotkey {
 }
 
 impl Hotkey {
-    /// Ctrl+Alt+Space. Ctrl+Alt+letter would clash with AltGr, which arrives as Ctrl+Alt on
-    /// Windows; AltGr+Space types nothing on common layouts.
-    fn register(ctx: &egui::Context) -> Option<Self> {
-        // Wayland doesn't let apps grab keys: users bind a desktop shortcut instead.
+    /// Win+Alt+C (D-17). Ctrl+Alt+letter would clash with AltGr, which arrives as Ctrl+Alt on
+    /// Windows, and Ctrl+Alt+Space is taken by the Claude desktop app.
+    /// Ok(None) on Wayland, where apps can't grab keys (users bind a desktop shortcut).
+    /// Err when another app, or another Calc, already holds the key.
+    fn register(ctx: &egui::Context) -> Result<Option<Self>, String> {
         #[cfg(target_os = "linux")]
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            return None;
+            return Ok(None);
         }
-        let manager = GlobalHotKeyManager::new().ok()?;
-        let mods = hotkey::Modifiers::CONTROL | hotkey::Modifiers::ALT;
-        // Fails if another app, or another Calc, already has it.
+        let manager = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
+        let mods = hotkey::Modifiers::META | hotkey::Modifiers::ALT;
         manager
-            .register(HotKey::new(Some(mods), hotkey::Code::Space))
-            .ok()?;
+            .register(HotKey::new(Some(mods), hotkey::Code::KeyC))
+            .map_err(|_| format!("{HOTKEY_LABEL} is taken by another app: show/hide is off"))?;
         let pressed = Arc::new(AtomicBool::new(false));
         let (flag, ctx) = (pressed.clone(), ctx.clone());
         // Runs on the event loop thread on Windows and on the crate's own thread on X11. The
@@ -66,10 +68,10 @@ impl Hotkey {
                 ctx.request_repaint();
             }
         }));
-        Some(Self {
+        Ok(Some(Self {
             _manager: manager,
             pressed,
-        })
+        }))
     }
 }
 
@@ -113,7 +115,11 @@ impl App {
     /// The window was already created as saved (see [`viewport`]): only the fields are read.
     /// Runs on the event loop thread, which Windows needs for the hotkey.
     pub(super) fn restore_window(&mut self, ctx: &egui::Context) {
-        self.window.hotkey = Hotkey::register(ctx);
+        // Said once at startup, and long enough to read: otherwise Esc silently stops hiding.
+        self.window.hotkey = Hotkey::register(ctx).unwrap_or_else(|msg| {
+            self.toast = Some((msg, ctx.input(|i| i.time) + 6.0));
+            None
+        });
         let on_top = self.db.state("on_top");
         let on_top = self.check(on_top).flatten().is_some_and(|s| s == "1");
         let compact = self.db.state("compact");
