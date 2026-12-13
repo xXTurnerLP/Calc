@@ -3,7 +3,6 @@ name = "calc"
 version = "0.1.0"
 edition = "2024"
 description = "A dark, keyboard-first developer calculator"
-license = "MIT"
 
 [dependencies]
 eframe = "0.38.0"
