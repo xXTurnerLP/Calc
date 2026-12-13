@@ -1,0 +1,327 @@
+//! Tokens -> AST, using a Pratt parser. Precedence follows C/Rust/Python (SPEC D-2):
+//! `|` < `^` < `&` < `<< >>` < `+ -` < `* / %` < unary `- ~` < `**` < postfix `!`
+
+use super::Error;
+use super::lexer::{Op, Tok, Token};
+use dashu::rational::RBig;
+use std::ops::Range;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: Kind,
+    /// The whole sub-expression, so errors can point at an operand.
+    pub span: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    Num(RBig),
+    /// The previous result, implied by a leading operator (`* 2`).
+    Ans,
+    Ident(String),
+    Unary(Op, Box<Expr>),
+    Binary(Op, Box<Expr>, Box<Expr>),
+    Call(String, Vec<Expr>),
+}
+
+pub fn parse(tokens: &[Token], src_len: usize) -> Result<Expr, Error> {
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        src_len,
+    };
+    let first = tokens
+        .first()
+        .ok_or_else(|| Error::new("empty expression", 0..0))?;
+
+    // A leading binary operator continues from the previous result. `-` and `~` stay unary
+    // so typing a negative number still works.
+    let expr = match &first.tok {
+        Tok::Op(op) if infix_bp(*op).is_some() && !matches!(op, Op::Sub) => {
+            let ans = Expr {
+                kind: Kind::Ans,
+                span: first.span.clone(),
+            };
+            p.continue_expr(ans, 0)?
+        }
+        _ => p.expr(0)?,
+    };
+
+    match p.peek() {
+        None => Ok(expr),
+        Some(t) if t.tok == Tok::RParen => Err(Error::new("unmatched ')'", t.span.clone())),
+        Some(t) => Err(Error::new(
+            format!("missing operator before {}", describe(&t.tok)),
+            t.span.clone(),
+        )),
+    }
+}
+
+/// (left, right) binding power. Left > right means right-associative.
+fn infix_bp(op: Op) -> Option<(u8, u8)> {
+    Some(match op {
+        Op::Or => (1, 2),
+        Op::Xor => (3, 4),
+        Op::And => (5, 6),
+        Op::Shl | Op::Shr => (7, 8),
+        Op::Add | Op::Sub => (9, 10),
+        Op::Mul | Op::Div | Op::Rem => (11, 12),
+        Op::Pow => (16, 15),
+        Op::Fact => (17, 0), // postfix
+        Op::Not => return None,
+    })
+}
+
+const PREFIX_BP: u8 = 13;
+
+struct Parser<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+    src_len: usize,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.pos)
+    }
+
+    fn next(&mut self) -> Option<&Token> {
+        let t = self.tokens.get(self.pos);
+        self.pos += 1;
+        t
+    }
+
+    fn end_span(&self) -> Range<usize> {
+        self.src_len..self.src_len
+    }
+
+    fn expr(&mut self, min_bp: u8) -> Result<Expr, Error> {
+        let lhs = self.primary()?;
+        self.continue_expr(lhs, min_bp)
+    }
+
+    fn continue_expr(&mut self, mut lhs: Expr, min_bp: u8) -> Result<Expr, Error> {
+        while let Some(Token {
+            tok: Tok::Op(op), ..
+        }) = self.peek()
+        {
+            let op = *op;
+            let Some((lbp, rbp)) = infix_bp(op) else {
+                break;
+            };
+            if lbp < min_bp {
+                break;
+            }
+            self.pos += 1;
+            let span_start = lhs.span.start;
+            lhs = if op == Op::Fact {
+                let end = self.tokens[self.pos - 1].span.end;
+                Expr {
+                    kind: Kind::Unary(op, Box::new(lhs)),
+                    span: span_start..end,
+                }
+            } else {
+                let rhs = self.expr(rbp)?;
+                let end = rhs.span.end;
+                Expr {
+                    kind: Kind::Binary(op, Box::new(lhs), Box::new(rhs)),
+                    span: span_start..end,
+                }
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn primary(&mut self) -> Result<Expr, Error> {
+        let end = self.end_span();
+        let Some(t) = self.next() else {
+            return Err(Error::new("expected a value", end));
+        };
+        let span = t.span.clone();
+        match t.tok.clone() {
+            Tok::Num(n) => Ok(Expr {
+                kind: Kind::Num(n),
+                span,
+            }),
+            Tok::Op(op @ (Op::Sub | Op::Not)) => {
+                let operand = self.expr(PREFIX_BP)?;
+                let end = operand.span.end;
+                Ok(Expr {
+                    kind: Kind::Unary(op, Box::new(operand)),
+                    span: span.start..end,
+                })
+            }
+            Tok::LParen => {
+                let inner = self.expr(0)?;
+                match self.next() {
+                    Some(Token {
+                        tok: Tok::RParen,
+                        span: close,
+                    }) => Ok(Expr {
+                        kind: inner.kind,
+                        span: span.start..close.end,
+                    }),
+                    _ => Err(Error::new("missing ')'", span)),
+                }
+            }
+            Tok::Ident(name) => {
+                if self.peek().map(|t| &t.tok) != Some(&Tok::LParen) {
+                    return Ok(Expr {
+                        kind: Kind::Ident(name),
+                        span,
+                    });
+                }
+                let open = self.next().unwrap().span.clone();
+                let mut args = Vec::new();
+                if self.peek().map(|t| &t.tok) == Some(&Tok::RParen) {
+                    self.pos += 1;
+                } else {
+                    loop {
+                        args.push(self.expr(0)?);
+                        match self.next().map(|t| t.tok.clone()) {
+                            Some(Tok::Comma) => continue,
+                            Some(Tok::RParen) => break,
+                            _ => return Err(Error::new("missing ')'", open)),
+                        }
+                    }
+                }
+                let end = self.tokens[self.pos - 1].span.end;
+                Ok(Expr {
+                    kind: Kind::Call(name, args),
+                    span: span.start..end,
+                })
+            }
+            tok => Err(Error::new(
+                format!("expected a value, found {}", describe(&tok)),
+                span,
+            )),
+        }
+    }
+}
+
+fn describe(tok: &Tok) -> String {
+    match tok {
+        Tok::Num(_) => "a number".into(),
+        Tok::Ident(name) => format!("'{name}'"),
+        Tok::Op(op) => format!("'{}'", op_symbol(*op)),
+        Tok::LParen => "'('".into(),
+        Tok::RParen => "')'".into(),
+        Tok::Comma => "','".into(),
+    }
+}
+
+pub fn op_symbol(op: Op) -> &'static str {
+    match op {
+        Op::Add => "+",
+        Op::Sub => "-",
+        Op::Mul => "*",
+        Op::Div => "/",
+        Op::Rem => "%",
+        Op::Pow => "**",
+        Op::And => "&",
+        Op::Or => "|",
+        Op::Xor => "^",
+        Op::Not => "~",
+        Op::Shl => "<<",
+        Op::Shr => ">>",
+        Op::Fact => "!",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::lexer::lex;
+
+    fn parse_str(src: &str) -> Result<Expr, Error> {
+        parse(&lex(src).unwrap(), src.len())
+    }
+
+    /// Render the tree fully parenthesised, to check precedence and associativity.
+    fn sexpr(e: &Expr) -> String {
+        match &e.kind {
+            Kind::Num(n) => n.to_string(),
+            Kind::Ans => "ans".into(),
+            Kind::Ident(name) => name.clone(),
+            Kind::Unary(Op::Fact, x) => format!("({}!)", sexpr(x)),
+            Kind::Unary(op, x) => format!("({}{})", op_symbol(*op), sexpr(x)),
+            Kind::Binary(op, a, b) => format!("({} {} {})", sexpr(a), op_symbol(*op), sexpr(b)),
+            Kind::Call(f, args) => {
+                let args: Vec<_> = args.iter().map(sexpr).collect();
+                format!("{f}({})", args.join(", "))
+            }
+        }
+    }
+
+    fn p(src: &str) -> String {
+        sexpr(&parse_str(src).unwrap())
+    }
+
+    #[test]
+    fn arithmetic_precedence() {
+        assert_eq!(p("1 + 2 * 3"), "(1 + (2 * 3))");
+        assert_eq!(p("1 - 2 - 3"), "((1 - 2) - 3)");
+        assert_eq!(p("8 / 4 % 3"), "((8 / 4) % 3)");
+        assert_eq!(p("(1 + 2) * 3"), "((1 + 2) * 3)");
+    }
+
+    #[test]
+    fn power_binds_tighter_than_unary_and_is_right_assoc() {
+        assert_eq!(p("-2 ** 2"), "(-(2 ** 2))");
+        assert_eq!(p("2 ** 3 ** 2"), "(2 ** (3 ** 2))");
+        assert_eq!(p("2 ** -1"), "(2 ** (-1))");
+    }
+
+    #[test]
+    fn bitwise_precedence_matches_c_rust_python() {
+        assert_eq!(p("1 | 2 ^ 3 & 4"), "(1 | (2 ^ (3 & 4)))");
+        assert_eq!(p("x & 0xFF + 1"), "(x & (255 + 1))");
+        assert_eq!(p("1 << 2 + 1"), "(1 << (2 + 1))");
+        assert_eq!(p("~1 & 3"), "((~1) & 3)");
+    }
+
+    #[test]
+    fn factorial_is_postfix() {
+        assert_eq!(p("3!"), "(3!)");
+        assert_eq!(p("-3!"), "(-(3!))");
+        assert_eq!(p("2 * 3! + 1"), "((2 * (3!)) + 1)");
+    }
+
+    #[test]
+    fn calls() {
+        assert_eq!(p("sqrt(2)"), "sqrt(2)");
+        assert_eq!(p("max(1, 2 + 3, x)"), "max(1, (2 + 3), x)");
+        assert_eq!(p("pi()"), "pi()");
+    }
+
+    #[test]
+    fn leading_operator_chains_from_ans() {
+        assert_eq!(p("* 2"), "(ans * 2)");
+        assert_eq!(p("+ 1 * 3"), "(ans + (1 * 3))");
+        assert_eq!(p("<< 4"), "(ans << 4)");
+        assert_eq!(p("!"), "(ans!)");
+        // `-` stays a negative sign.
+        assert_eq!(p("-5"), "(-5)");
+    }
+
+    #[test]
+    fn spans_cover_subexpressions() {
+        let e = parse_str("1 + (2 * 3)").unwrap();
+        let Kind::Binary(_, _, rhs) = e.kind else {
+            panic!()
+        };
+        assert_eq!(rhs.span, 4..11);
+    }
+
+    #[test]
+    fn errors() {
+        let err = |s: &str| parse_str(s).unwrap_err();
+        assert_eq!(err("").msg, "empty expression");
+        assert_eq!(err("5 +").span, 3..3, "incomplete input points at the end");
+        assert_eq!(err("(1 + 2").span, 0..1, "missing ')' points at the '('");
+        assert_eq!(err("1 + 2)").span, 5..6);
+        assert_eq!(err("2 pi").msg, "missing operator before 'pi'");
+        assert_eq!(err("sqrt(2").msg, "missing ')'");
+        assert_eq!(err("1 + * 2").span, 4..5);
+    }
+}

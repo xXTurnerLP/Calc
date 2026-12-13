@@ -5,6 +5,7 @@ edition = "2024"
 description = "A dark, keyboard-first developer calculator"
 
 [dependencies]
+dashu = "0.6.3"
 eframe = "0.38.0"
 
 # Small, fast release binary. LTO + one codegen unit cost build time, not dev loops.
