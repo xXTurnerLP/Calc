@@ -6,7 +6,8 @@ use std::time::Duration;
 /// How long a pasted line may take before the rest of a multi-line paste is dropped.
 const PASTED_LINE_WAIT: Duration = Duration::from_secs(2);
 use super::widgets::{ACCENT, DIM, ERROR, fit_number, fraction, mono, shorten};
-use crate::engine::{self, AngleUnit};
+use crate::engine::{self, AngleUnit, Value};
+use dashu::base::EstimatedLog2;
 use eframe::egui::{
     self, Align2, RichText, Stroke, TextFormat,
     text::{CCursor, CCursorRange, LayoutJob},
@@ -43,7 +44,7 @@ impl App {
             }
             if let Some(c) = &self.current {
                 // The value is what `* 2` will use; where it came from is one hover away.
-                let value = shorten(&crate::engine::decimal(&c.value, 16));
+                let value = ans_text(&c.value);
                 let text = RichText::new(format!("ans = {value}"))
                     .font(mono(12.0))
                     .color(DIM);
@@ -157,6 +158,28 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0).color(DIM));
                 ui.label(RichText::new("computing…").color(DIM));
+                if ui
+                    .small_button("Stop")
+                    .on_hover_text("Esc clears the input")
+                    .clicked()
+                {
+                    self.stop();
+                }
+            });
+        } else if let Some(digits) = self.too_large() {
+            // R-10: a huge result is one confirmation away, not an error.
+            ui.horizontal_wrapped(|ui| {
+                let digits = engine::group(&digits.to_string(), 3, ',');
+                let note = format!("≈ {digits} digits — this may take a while.");
+                ui.label(RichText::new(note).color(DIM));
+                let button = ui.button("Compute anyway").on_hover_text(
+                    "Ctrl+Enter computes it, Enter computes and commits it.\n\
+                     Editing the input sets the limit back.",
+                );
+                if button.clicked() {
+                    self.compute_anyway(false);
+                }
+                ui.label(RichText::new("(Ctrl+Enter)").color(DIM));
             });
         } else if let Some(e) = &self.error {
             ui.label(RichText::new(&e.msg).color(ERROR));
@@ -260,6 +283,18 @@ impl App {
                     .show(ui, |ui| ui.label(msg.as_str()));
             });
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+    }
+}
+
+/// `ans` for the header. A huge integer (R-10) shows its size instead: writing out a million
+/// digits takes a fifth of a second, far too slow for every frame.
+fn ans_text(v: &Value) -> String {
+    match v {
+        Value::Exact(r) if r.is_int() && r.numerator().log2_est() > 3400.0 => {
+            let digits = (f64::from(r.numerator().log2_est()) * std::f64::consts::LOG10_2) as u64;
+            format!("({} digits)", engine::group(&digits.to_string(), 3, ','))
+        }
+        _ => shorten(&engine::decimal(v, 16)),
     }
 }
 

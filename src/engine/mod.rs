@@ -12,7 +12,7 @@ mod word;
 
 #[cfg(test)]
 pub use eval::eval;
-pub use eval::{AngleUnit, Env, FUNCTIONS, Settings, eval_in, step_refs};
+pub use eval::{AngleUnit, Env, FUNCTIONS, MAX_BITS_CONFIRMED, Settings, eval_in, step_refs};
 pub use float::{Fit, Float, Width};
 pub use format::decimal;
 pub use paste::normalize_paste;
@@ -93,6 +93,9 @@ pub fn interpretation(src: &str) -> Option<String> {
 pub struct Error {
     pub msg: String,
     pub span: Range<usize>,
+    /// Set when the only problem is the result's size: it would have about this many digits.
+    /// Evaluating again with `max_bits` raised to `MAX_BITS_CONFIRMED` computes it (R-10).
+    pub too_large: Option<u64>,
 }
 
 impl Error {
@@ -100,6 +103,7 @@ impl Error {
         Self {
             msg: msg.into(),
             span,
+            too_large: None,
         }
     }
 }
