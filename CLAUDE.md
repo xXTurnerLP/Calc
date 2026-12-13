@@ -35,6 +35,7 @@ src/
     value.rs     number type wrapper (arbitrary precision) + int views
     format.rs    Value -> decimal display string
     word.rs      fixed-width integer views (word size, signedness) + digit grouping
+    time.rs      unix timestamp -> UTC date/time (R-14)
     float.rs     IEEE-754 views: value as f32/f64, integer bits read as a float
   history.rs     SQLite store: append step, page, prune, key/value state
   app/

@@ -6,6 +6,7 @@ mod format;
 mod lexer;
 mod parser;
 mod paste;
+mod time;
 mod value;
 mod word;
 
@@ -15,6 +16,7 @@ pub use eval::{AngleUnit, Env, Settings, eval_in, step_refs};
 pub use float::{Fit, Float, Width};
 pub use format::decimal;
 pub use paste::normalize_paste;
+pub use time::unix_time;
 pub use value::Value;
 pub use word::{Word, group};
 

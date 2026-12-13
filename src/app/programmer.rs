@@ -3,7 +3,7 @@
 
 use super::App;
 use super::widgets::{ACCENT, DIM, WARN, mono};
-use crate::engine::{Fit, Float, Value, Width, Word, group};
+use crate::engine::{Fit, Float, Value, Width, Word, group, unix_time};
 use eframe::egui::{self, RichText, Sense, Stroke};
 
 pub const WORD_SIZES: [u32; 4] = [8, 16, 32, 64];
@@ -141,12 +141,58 @@ impl App {
                 self.copy_base(&ctx, base);
             }
         }
+        self.hints(ui);
         ui.add_space(6.0);
         if let Some(raw) = self.bit_grid(ui, &w) {
             self.set_bits(raw);
         }
         ui.add_space(6.0);
         self.float_section(ui);
+    }
+
+    /// One dim line each, only when they apply (R-14): the value as a unix timestamp, and a
+    /// colour swatch for a literal that looks like `0xRRGGBB`.
+    fn hints(&self, ui: &mut egui::Ui) {
+        let source = if self.input.trim().is_empty() {
+            self.current.as_ref().map_or("", |c| c.full_expr.as_str())
+        } else {
+            &self.input
+        };
+        if let Some(([r, g, b], alpha)) = colour_literal(source) {
+            ui.horizontal(|ui| {
+                ui.add_space(40.0);
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                let a = alpha.unwrap_or(255);
+                ui.painter().rect_filled(
+                    rect,
+                    2.0,
+                    egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    Stroke::new(1.0, DIM),
+                    egui::StrokeKind::Outside,
+                );
+                let alpha = alpha.map(|a| format!("  A {a}")).unwrap_or_default();
+                ui.label(
+                    RichText::new(format!("R {r}  G {g}  B {b}{alpha}"))
+                        .font(mono(12.0))
+                        .color(DIM),
+                );
+            });
+        }
+        if let Some(time) = self.panel_value().and_then(unix_time) {
+            ui.horizontal(|ui| {
+                ui.add_space(40.0);
+                ui.label(
+                    RichText::new(format!("≈ {time}"))
+                        .font(mono(12.0))
+                        .color(DIM),
+                )
+                .on_hover_text("The value read as a unix timestamp");
+            });
+        }
     }
 
     /// The value as f64/f32, or the integer's bits read as one (R-28).
@@ -444,6 +490,49 @@ impl Base {
             Base::Dec => "dec",
             Base::Oct => "oct",
             Base::Bin => "bin",
+        }
+    }
+}
+
+/// `0xRRGGBB` / `#RRGGBB` as RGB, plus alpha for `0xRRGGBBAA`. Only a lone literal with exactly 6
+/// or 8 hex digits counts, so ordinary numbers don't grow a colour swatch.
+fn colour_literal(src: &str) -> Option<([u8; 3], Option<u8>)> {
+    let src = src.trim();
+    let digits = ["0x", "0X", "#"].iter().find_map(|p| src.strip_prefix(p))?;
+    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&digits[i..i + 2], 16).ok();
+    let alpha = if digits.len() == 8 {
+        Some(byte(6)?)
+    } else {
+        None
+    };
+    Some(([byte(0)?, byte(2)?, byte(4)?], alpha))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_literals() {
+        assert_eq!(colour_literal("0xFF8800"), Some(([255, 136, 0], None)));
+        assert_eq!(
+            colour_literal(" #ff880080 "),
+            Some(([255, 136, 0], Some(128)))
+        );
+        assert_eq!(colour_literal("0X000000"), Some(([0, 0, 0], None)));
+        for src in [
+            "0xFF88",
+            "0xFF88001",
+            "0xFF8800 + 1",
+            "#12",
+            "16746496",
+            "0xGG8800",
+            "",
+        ] {
+            assert_eq!(colour_literal(src), None, "{src}");
         }
     }
 }
