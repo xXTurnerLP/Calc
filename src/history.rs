@@ -21,10 +21,15 @@ pub struct Step {
     pub result: String,
     /// Lossless `Value::to_storage` form, used to continue from this step.
     pub value: String,
-    /// The angle unit this step was evaluated with, so a replay gives the same result.
+    /// The settings this step was evaluated with, so a replay gives the same result (R-40).
     pub angle: AngleUnit,
+    pub word_bits: u32,
+    pub signed: bool,
+    pub wrap: bool,
     pub created_ms: i64,
     pub pinned: bool,
+    /// Free text the user attached (R-47); empty means none.
+    pub note: String,
 }
 
 pub struct NewStep<'a> {
@@ -34,13 +39,17 @@ pub struct NewStep<'a> {
     pub result: &'a str,
     pub value: &'a str,
     pub angle: AngleUnit,
+    pub word_bits: u32,
+    pub signed: bool,
+    pub wrap: bool,
 }
 
 pub struct History {
     conn: Connection,
 }
 
-const COLUMNS: &str = "id, parent_id, expr, full_expr, result, value, angle, created_ms, pinned";
+const COLUMNS: &str = "id, parent_id, expr, full_expr, result, value, angle, created_ms, pinned, \
+                       word_bits, signed, wrap, note";
 
 impl History {
     pub fn open(path: &Path) -> Result<Self> {
@@ -76,13 +85,26 @@ impl History {
                  PRAGMA user_version = 1;",
             )?;
         }
+        if version < 2 {
+            // Older steps were evaluated before these settings existed: the defaults they had.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE steps ADD COLUMN word_bits INTEGER NOT NULL DEFAULT 64;
+                 ALTER TABLE steps ADD COLUMN signed    INTEGER NOT NULL DEFAULT 1;
+                 ALTER TABLE steps ADD COLUMN wrap      INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE steps ADD COLUMN note      TEXT    NOT NULL DEFAULT '';
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
     pub fn append(&self, s: &NewStep) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO steps (parent_id, expr, full_expr, result, value, angle, created_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO steps (parent_id, expr, full_expr, result, value, angle, created_ms,
+                                word_bits, signed, wrap)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 s.parent,
                 s.expr,
@@ -90,7 +112,10 @@ impl History {
                 s.result,
                 s.value,
                 angle_str(s.angle),
-                now_ms()
+                now_ms(),
+                s.word_bits,
+                s.signed,
+                s.wrap,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -204,6 +229,10 @@ fn step_from_row(r: &Row) -> Result<Step> {
         angle: angle_from_str(&r.get::<_, String>(6)?),
         created_ms: r.get(7)?,
         pinned: r.get(8)?,
+        word_bits: r.get(9)?,
+        signed: r.get(10)?,
+        wrap: r.get(11)?,
+        note: r.get(12)?,
     })
 }
 
@@ -259,6 +288,9 @@ mod tests {
             result: "1",
             value: "1/1",
             angle: AngleUnit::Rad,
+            word_bits: 16,
+            signed: false,
+            wrap: true,
         })
         .unwrap()
     }
@@ -274,6 +306,7 @@ mod tests {
         assert_eq!(step.parent, Some(a));
         assert_eq!(step.expr, "* 2");
         assert_eq!(step.angle, AngleUnit::Rad);
+        assert_eq!((step.word_bits, step.signed, step.wrap), (16, false, true));
         assert_eq!(h.last().unwrap().unwrap().id, b);
         let page = h.page(1, 10).unwrap();
         assert_eq!(page.len(), 1);
@@ -325,11 +358,60 @@ mod tests {
         assert_eq!(h.state("input").unwrap().as_deref(), Some("2 +"));
     }
 
+    fn temp_db(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("calc-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("history.db")
+    }
+
+    #[test]
+    fn version_1_database_upgrades() {
+        let path = temp_db("v1");
+        {
+            // The schema exactly as version 1 created it.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE steps (
+                    id          INTEGER PRIMARY KEY,
+                    parent_id   INTEGER REFERENCES steps(id) ON DELETE SET NULL,
+                    expr        TEXT NOT NULL,
+                    full_expr   TEXT NOT NULL,
+                    result      TEXT NOT NULL,
+                    value       TEXT NOT NULL,
+                    angle       TEXT NOT NULL,
+                    created_ms  INTEGER NOT NULL,
+                    pinned      INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE INDEX steps_created ON steps(created_ms);
+                 CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 PRAGMA user_version = 1;
+                 INSERT INTO steps (expr, full_expr, result, value, angle, created_ms)
+                 VALUES ('1+1', '1+1', '2', '2', 'grad', 5);",
+            )
+            .unwrap();
+        }
+        let h = History::open(&path).unwrap();
+        let old = h.last().unwrap().unwrap();
+        assert_eq!(old.angle, AngleUnit::Grad);
+        assert_eq!((old.word_bits, old.signed, old.wrap), (64, true, false));
+        assert_eq!(old.note, "");
+        let new = add(&h, Some(old.id), "* 2");
+        assert_eq!(h.get(new).unwrap().unwrap().word_bits, 16);
+        let version: i64 = h
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        drop(h);
+        // Opening again doesn't re-run the migration.
+        assert_eq!(History::open(&path).unwrap().count().unwrap(), 2);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn reopening_a_file_keeps_everything() {
-        let dir = std::env::temp_dir().join(format!("calc-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("history.db");
+        let path = temp_db("reopen");
         {
             let h = History::open(&path).unwrap();
             add(&h, None, "42");
@@ -337,6 +419,6 @@ mod tests {
         let h = History::open(&path).unwrap();
         assert_eq!(h.last().unwrap().unwrap().expr, "42");
         drop(h);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

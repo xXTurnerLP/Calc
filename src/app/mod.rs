@@ -330,6 +330,9 @@ impl App {
             result: &text,
             value: &stored,
             angle: self.settings.angle,
+            word_bits: self.settings.word_bits,
+            signed: self.settings.signed,
+            wrap: self.settings.wrap,
         });
         let Some(id) = self.check(id) else {
             // Not saved: keep the input and preview so nothing is lost.
@@ -385,7 +388,15 @@ impl App {
             }
             _ => self.set_input(step.full_expr.clone()),
         }
+        // The settings it was evaluated with, saved like the toggles that set them (R-40).
         self.settings.angle = step.angle;
+        self.settings.word_bits = step.word_bits;
+        self.settings.signed = step.signed;
+        self.settings.wrap = step.wrap;
+        self.save_state("angle", history::angle_str(step.angle));
+        self.save_state("word_bits", &step.word_bits.to_string());
+        self.save_state("signed", if step.signed { "1" } else { "0" });
+        self.save_state("wrap", if step.wrap { "1" } else { "0" });
         self.evaluate();
         self.move_cursor_to_end = true;
     }
