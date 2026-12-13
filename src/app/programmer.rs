@@ -220,7 +220,15 @@ impl App {
                 );
             });
         }
-        if let Some(time) = self.panel_value().and_then(unix_time) {
+        // Timestamps are written in decimal; a value typed in hex, octal or binary is a bit
+        // pattern or an address, and a date under it is noise.
+        let lower = source.to_ascii_lowercase();
+        let radix_literal = ["0x", "0b", "0o"].iter().any(|p| lower.contains(p));
+        if let Some(time) = self
+            .panel_value()
+            .filter(|_| !radix_literal)
+            .and_then(unix_time)
+        {
             ui.horizontal(|ui| {
                 ui.add_space(LABEL_W + S);
                 ui.label(
@@ -512,26 +520,10 @@ fn float_row(ui: &mut egui::Ui, f: &Float, copy: &str) -> bool {
     if f.category == std::num::FpCategory::Subnormal {
         tags.push("subnormal");
     }
+    // One line, unlike a BIN row: a long decimal reading is cut short rather than wrapped
+    // under the bits.
     let response = copy_row(ui, row_label(name(f.width)), |ui| {
-        ui.label(
-            RichText::new(group(&f.hex(), 4, ' '))
-                .font(mono(VALUE))
-                .color(TEXT),
-        );
-        ui.add_space(8.0);
-        let color = if f.fit == Fit::Overflow { WARN } else { TEXT_2 };
-        ui.add(
-            egui::Label::new(RichText::new(&f.short).font(mono(VALUE)).color(color))
-                .truncate()
-                .selectable(false),
-        );
-        if !tags.is_empty() {
-            ui.label(
-                RichText::new(tags.join(" "))
-                    .font(mono(SMALL))
-                    .color(TEXT_3),
-            );
-        }
+        ui.horizontal(|ui| float_row_line(ui, f, &tags));
     });
     let exponent = match f.unbiased_exponent() {
         Some(e) => format!("{} (2^{e})", f.exponent),
@@ -547,6 +539,37 @@ fn float_row(ui: &mut egui::Ui, f: &Float, copy: &str) -> bool {
         .clicked()
 }
 
+fn float_row_line(ui: &mut egui::Ui, f: &Float, tags: &[&str]) {
+    ui.label(
+        RichText::new(group(&f.hex(), 4, ' '))
+            .font(mono(VALUE))
+            .color(TEXT),
+    );
+    ui.add_space(8.0);
+    let tags = tags.join(" ");
+    // Room for the tags is kept, so truncating the decimal never pushes them off the row.
+    let tags_width = if tags.is_empty() {
+        0.0
+    } else {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(tags.clone(), mono(SMALL), TEXT_3);
+        galley.size().x + ui.spacing().item_spacing.x
+    };
+    let color = if f.fit == Fit::Overflow { WARN } else { TEXT_2 };
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - tags_width).max(0.0));
+        ui.add(
+            egui::Label::new(RichText::new(&f.short).font(mono(VALUE)).color(color))
+                .truncate()
+                .selectable(false),
+        );
+    });
+    if !tags.is_empty() {
+        ui.label(RichText::new(tags).font(mono(SMALL)).color(TEXT_3));
+    }
+}
+
 fn name(width: Width) -> &'static str {
     match width {
         Width::F32 => "f32",
@@ -554,7 +577,6 @@ fn name(width: Width) -> &'static str {
     }
 }
 
-/// A clickable row that outlines itself on hover, like the base rows.
 /// A "HEX  FFFF 0000" row: the label in a fixed column, the contents wrapping in their own
 /// column beside it (a hanging indent), so a 64-bit BIN row that breaks between nibble groups
 /// still lines up under its first digits.
@@ -868,12 +890,17 @@ fn row_literal(base: Base, text: &str, bits: u32, signed: bool) -> Result<String
     }
 }
 
-/// `0xRRGGBB` / `#RRGGBB` as RGB, plus alpha for `0xRRGGBBAA`. Only a lone literal with exactly 6
-/// or 8 hex digits counts, so ordinary numbers don't grow a colour swatch.
+/// `#RRGGBB` / `0xRRGGBB` as RGB, plus alpha for `#RRGGBBAA`. Only a lone literal counts, so
+/// ordinary numbers don't grow a colour swatch. Eight digits need `#`: `0x3F800000` is a float
+/// pattern or an address far more often than a colour.
 fn colour_literal(src: &str) -> Option<([u8; 3], Option<u8>)> {
     let src = src.trim();
-    let digits = ["0x", "0X", "#"].iter().find_map(|p| src.strip_prefix(p))?;
-    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let (digits, lengths): (&str, &[usize]) = if let Some(d) = src.strip_prefix('#') {
+        (d, &[6, 8])
+    } else {
+        (src.strip_prefix("0x").or(src.strip_prefix("0X"))?, &[6])
+    };
+    if !lengths.contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let byte = |i: usize| u8::from_str_radix(&digits[i..i + 2], 16).ok();
@@ -901,6 +928,7 @@ mod tests {
             "0xFF88",
             "0xFF88001",
             "0xFF8800 + 1",
+            "0x3F800000",
             "#12",
             "16746496",
             "0xGG8800",
