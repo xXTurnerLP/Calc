@@ -24,26 +24,32 @@ impl App {
 
     fn word(&self) -> Word {
         match self.panel_value() {
-            Some(v) => Word::new(v, self.word_bits, self.signed),
-            None => Word::new(&Value::from(0), self.word_bits, self.signed),
+            Some(v) => Word::new(v, self.settings.word_bits, self.settings.signed),
+            None => Word::new(
+                &Value::from(0),
+                self.settings.word_bits,
+                self.settings.signed,
+            ),
         }
     }
 
     pub(super) fn set_word_bits(&mut self, bits: u32) {
-        self.word_bits = bits;
+        self.settings.word_bits = bits;
         self.save_state("word_bits", &bits.to_string());
+        self.evaluate();
     }
 
     pub(super) fn toggle_signed(&mut self) {
-        self.signed = !self.signed;
-        self.save_state("signed", if self.signed { "1" } else { "0" });
+        self.settings.signed = !self.settings.signed;
+        self.save_state("signed", if self.settings.signed { "1" } else { "0" });
+        self.evaluate();
     }
 
     /// Literal text for a base, the way it's copied: it always parses back as the same number.
     fn literal(&self, w: &Word, base: Base) -> String {
         match base {
             Base::Hex => format!("0x{:X}", w.unsigned()),
-            Base::Dec if self.signed => w.signed().to_string(),
+            Base::Dec if self.settings.signed => w.signed().to_string(),
             Base::Dec => w.unsigned().to_string(),
             Base::Oct => format!("0o{:o}", w.unsigned()),
             Base::Bin => format!("0b{:b}", w.unsigned()),
@@ -59,7 +65,7 @@ impl App {
     /// Replace the input with the given bits, so the user can keep editing or press Enter.
     fn set_bits(&mut self, raw: u64) {
         let w = Word { raw, ..self.word() };
-        let text = if self.signed && w.signed() < 0 {
+        let text = if self.settings.signed && w.signed() < 0 {
             format!("-0x{:X}", w.signed().unsigned_abs())
         } else {
             format!("0x{:X}", w.unsigned())
@@ -76,7 +82,7 @@ impl App {
             for bits in WORD_SIZES {
                 let label = RichText::new(bits.to_string()).font(mono(13.0));
                 let key = WORD_SIZES.iter().position(|&b| b == bits).unwrap() + 1;
-                let button = egui::Button::new(label).selected(self.word_bits == bits);
+                let button = egui::Button::new(label).selected(self.settings.word_bits == bits);
                 if ui
                     .add(button)
                     .on_hover_text(format!("{bits}-bit (Alt+{key})"))
@@ -86,7 +92,11 @@ impl App {
                 }
             }
             ui.add_space(6.0);
-            let sign = if self.signed { "signed" } else { "unsigned" };
+            let sign = if self.settings.signed {
+                "signed"
+            } else {
+                "unsigned"
+            };
             let button = egui::Button::new(RichText::new(sign).font(mono(13.0)));
             if ui
                 .add(button)
@@ -100,7 +110,11 @@ impl App {
                 notes.push("fraction dropped".to_string());
             }
             if w.wrapped {
-                let kind = if self.signed { "signed" } else { "unsigned" };
+                let kind = if self.settings.signed {
+                    "signed"
+                } else {
+                    "unsigned"
+                };
                 notes.push(format!("doesn't fit {}-bit {kind}: low bits shown", w.bits));
             }
             if !notes.is_empty() {
@@ -131,7 +145,7 @@ impl App {
                 ' ',
             ),
             Base::Dec => {
-                let main = if self.signed {
+                let main = if self.settings.signed {
                     w.signed().to_string()
                 } else {
                     w.unsigned().to_string()
@@ -148,10 +162,12 @@ impl App {
         };
         // The other reading of the same bits, when it differs (R-21).
         let other = match base {
-            Base::Dec if self.signed && w.signed() < 0 => {
+            Base::Dec if self.settings.signed && w.signed() < 0 => {
                 Some(format!("unsigned {}", w.unsigned()))
             }
-            Base::Dec if !self.signed && w.signed() < 0 => Some(format!("signed {}", w.signed())),
+            Base::Dec if !self.settings.signed && w.signed() < 0 => {
+                Some(format!("signed {}", w.signed()))
+            }
             _ => None,
         };
 

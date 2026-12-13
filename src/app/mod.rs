@@ -29,9 +29,6 @@ pub struct App {
     /// Row being shown while walking history with Up/Down (R-48).
     recall: Option<usize>,
     show_history: bool,
-    /// Programmer panel word size (8/16/32/64) and signedness. Views only: math is unbounded.
-    word_bits: u32,
-    signed: bool,
     /// While dragging across the bit grid: the state being painted onto each bit.
     bit_drag: Option<bool>,
     prune: Option<history_panel::PruneDialog>,
@@ -97,8 +94,6 @@ impl App {
             history: HistoryView::default(),
             recall: None,
             show_history: true,
-            word_bits: 64,
-            signed: true,
             bit_drag: None,
             prune: None,
             toast: None,
@@ -128,11 +123,11 @@ impl App {
         if let Some(bits) = self.check(bits).flatten().and_then(|b| b.parse().ok())
             && programmer::WORD_SIZES.contains(&bits)
         {
-            self.word_bits = bits;
+            self.settings.word_bits = bits;
         }
         let signed = self.db.state("signed");
         if let Some(signed) = self.check(signed).flatten() {
-            self.signed = signed != "0";
+            self.settings.signed = signed != "0";
         }
         let saved = self.saved_current();
         self.current = saved.or_else(|| {
