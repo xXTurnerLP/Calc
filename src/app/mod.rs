@@ -553,7 +553,7 @@ impl App {
         use programmer::Base;
         let dialog_open =
             self.prune.is_some() || self.palette.is_some() || self.panel.note.is_some();
-        let searching = history_panel::search_focused(ctx);
+        let searching = history_panel::search_focused(ctx) || self.panel.had_focus;
         let browsing = !searching && (self.input.is_empty() || self.recall.is_some());
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut copy_base = None;
@@ -748,5 +748,6 @@ impl eframe::App for App {
         self.palette_dialog(&ctx);
         self.note_dialog(&ctx);
         self.draw_toast(&ctx);
+        self.panel.had_focus = history_panel::search_focused(&ctx);
     }
 }

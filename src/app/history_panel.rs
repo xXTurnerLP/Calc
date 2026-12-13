@@ -25,6 +25,9 @@ pub struct Panel {
     /// A search running on its own thread and connection: at a million steps it takes a
     /// noticeable fraction of a second (R-46). Replacing it drops a stale result.
     search: Option<mpsc::Receiver<history::Result<Vec<i64>>>>,
+    /// The search box had focus at the end of the last frame. egui drops focus on Escape
+    /// before our shortcuts run, so this is how Esc there still clears the search.
+    pub had_focus: bool,
 }
 
 pub struct PruneDialog {
