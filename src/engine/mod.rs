@@ -78,6 +78,14 @@ fn collect_ans(e: &Expr, out: &mut Vec<(Range<usize>, bool)>) {
     }
 }
 
+/// `src` with the implied parentheses that people often misread written out, e.g.
+/// `1 << 2 + 3` -> `1 << (2 + 3)` (R-15). None when there are none, or `src` doesn't parse.
+pub fn interpretation(src: &str) -> Option<String> {
+    let src = src.trim();
+    let expr = parser::parse(&lexer::lex(src).ok()?, src.len()).ok()?;
+    parser::reading(&expr, src)
+}
+
 /// A user-facing error with the byte span of the input it refers to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Error {

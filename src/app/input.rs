@@ -78,6 +78,15 @@ impl App {
             self.recall = None;
             self.input_changed();
         }
+        // R-15: how an expression with easily misread precedence was parsed.
+        if self.error.is_none()
+            && let Some(reading) = engine::interpretation(&self.input)
+        {
+            let text = RichText::new(format!("reads as  {reading}"))
+                .font(mono(12.0))
+                .color(DIM);
+            ui.add(egui::Label::new(text).wrap());
+        }
 
         if let Some((value, text)) = &self.preview {
             let color = if self.error.is_some() || self.evaluating {
