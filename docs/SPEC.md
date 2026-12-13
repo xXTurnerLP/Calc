@@ -38,6 +38,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-12 | P1 | **Smart paste.** Accepts `1,234,567.89`, `1 234 567`, `0xFFu32`, `255u8`, `1.5f`, `0XAB`, and a trailing `h` (`FFh`). Thousands separators and C suffixes are stripped. The user sees what was normalised. |
 | R-13 | P1 | **Data-size units:** `4KiB`, `1.5 GiB`, `512MB`, plus conversion with `in` (`3GiB in MiB`). |
 | R-14 | P2 | Unix timestamp ↔ date/time, and `#RRGGBB` colour preview/split. |
+| R-15 | P1 | **Show the interpretation** of ambiguous-precedence expressions, with implicit parentheses, in the preview (see D-2). |
 
 ## 3. Programmer panel (always visible when there's room)
 
@@ -79,7 +80,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-63 | P0 | **Keypad.** Mouse-usable buttons cover digits, operators, scientific functions, and bit operations, each with a shortcut tooltip. |
 | R-64 | P1 | **Command palette** (Ctrl+K) with fuzzy search over every function, setting, and action. |
 | R-65 | P1 | **Always-on-top toggle** and **compact mode** (input + result only). |
-| R-66 | P1 | **Global hotkey** to show or hide the window from anywhere. App stays in the tray. Esc on empty input hides the window. |
+| R-66 | P1 | **Global hotkey** to show or hide the window from anywhere. App stays in the tray. Esc on empty input hides the window. Linux: works on X11; under Wayland, global hotkeys need the desktop's own shortcut settings, so we document that. |
 | R-67 | P1 | **Undo/redo** for input edits (Ctrl+Z / Ctrl+Y). |
 | R-68 | P2 | Settings UI for themes, fonts, and grouping style. |
 
@@ -107,14 +108,22 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | N-1 | Cold start to accepting input in **< 300 ms** on a normal machine. Target: < 150 ms. |
 | N-2 | Keystroke to updated preview in **< 16 ms** for typical expressions. |
 | N-3 | **0% CPU when idle**: repaint only on input, animation, or a finished computation. |
-| N-4 | Single portable `.exe` with no runtime installs. Data lives in `%APPDATA%\Calc\`. |
+| N-4 | **Windows and Linux.** Windows is the primary target; Linux must build, run, and pass CI. Each platform ships as a single portable executable with no runtime installs. Data lives in the platform data dir: `%APPDATA%\Calc\` on Windows, `~/.local/share/calc/` on Linux. |
+| N-7 | **CI/CD on GitHub Actions.** Every push runs fmt, clippy and tests on Windows and Linux. Pushing a `v*` tag builds release binaries and attaches them to a GitHub Release (Windows `.zip`, Linux `.tar.gz`). An installer (MSI, AppImage/.deb) is P2. |
 | N-5 | A history database can't be corrupted by a crash mid-write (SQLite WAL). |
 | N-6 | Every engine behaviour is covered by unit tests. Bit operations are also checked against native `u64`/`i64` with property tests. |
 
-## 8. Open questions (decide before or during implementation)
+## 8. Decisions
 
-- **Q-1 — What does `^` mean?** XOR (C/Rust/Python, so pasted code just works) or power (school/scientific)?
-  *Recommendation:* `^` = XOR and `**` = power, with the keypad's xʸ button inserting `**`. This could become a setting later.
-- **Q-2 — Operator precedence for bitwise vs comparison.** *Recommendation:* use Rust/Python precedence, where `&` binds tighter than `==`. C's ordering is a known footgun.
-- **Q-3 — Number library.** It must give unbounded integers, exact decimals/rationals, and transcendental functions at configurable precision, in pure Rust (GMP/`rug` is painful on Windows MSVC). Candidates: `dashu` (int + decimal float + ratio) and `astro-float` (strong on trig/exp/ln). *Plan:* a small spike first. Prefer **one** library and add the second only if the first can't do trig.
-- **Q-4 — GUI toolkit.** *Recommendation:* `eframe`/`egui`. It suits a custom interactive UI like the bit grid, history tree and live preview, gives full control over a dark look, is fast to iterate on, and keeps everything in plain Rust. The main alternative is `iced` (more polished defaults, but custom widgets cost more).
+- **D-1 — `^` is XOR**, as in C, Rust and Python, so pasted code just works. `**` is power, and the keypad's xʸ button inserts `**`.
+- **D-2 — Operator precedence follows C/Rust/Python, highest first:**
+  unary `- ~` → `**` (right-assoc) → `* / %` → `+ -` → `<< >>` → `&` → `^` → `|`.
+  C, Rust and Python all agree on this order. They only disagree once comparison operators (`==`, `<`) are involved, and we don't have those. One known surprise in all of them: shifts and bitwise ops bind *looser* than `+`, so `x & 0xFF + 1` means `x & 0x100` and `1 << 2 + 1` is `8`.
+  UX answer (R-15): when an expression mixes arithmetic with shifts or bitwise ops without parentheses, the preview shows how it was interpreted (`= x & (0xFF + 1)`).
+- **D-3 — Numbers: `dashu` only** (pure Rust, MIT/Apache).
+  - A spike confirmed it covers everything: unbounded `IBig`, exact `RBig` (`1/3*3 = 1`), and decimal-base `DBig` (`0.1+0.2 = 0.3` exactly).
+  - It has sqrt/ln/log/exp/powf and full trig, including exact degree trig via `sin_unit(360)` (`sin 30° = 0.5`).
+  - Speed: typical ops take tens of µs, `1000!` takes 0.1 ms, and `2**1000000` takes 38 ms.
+  - Rules: values stay exact (integer/rational) whenever possible and fall back to `DBig` for irrational results. We compute with guard digits and round the display, so `sin(pi)` shows `0`, not `4e-70`.
+  - Some dashu functions panic on infinite input: guard them in `eval`.
+- **D-4 — GUI: `eframe`/`egui`.** It suits a custom interactive UI (bit grid, history tree, live preview), gives full control over the dark look, is plain Rust, and runs on Windows and Linux.

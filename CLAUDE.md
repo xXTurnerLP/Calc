@@ -43,19 +43,24 @@ src/
 - Evaluation that may be slow runs on a worker thread. The UI shows the last good preview and a spinner. Don't add an async runtime: use a plain `std::thread` + channel.
 - History is a tree: each step has an `id` and a `parent_id`. "Fork" just means the next step's parent is a different step.
 
-## Stack (see SPEC Q-3/Q-4 for the pending decisions)
+## Stack (decided, see SPEC section 8)
 
-- GUI: `eframe` / `egui` (recommended, pending confirmation).
-- Numbers: pure-Rust arbitrary precision, `dashu` and/or `astro-float`. Spike first and prefer one library.
-- Storage: `rusqlite` with the `bundled` feature, WAL mode. One file: `%APPDATA%\Calc\history.db`.
-- Paths: `directories` crate (or `std::env::var("APPDATA")` if that is all we need).
+- GUI: `eframe` / `egui`, using the glow backend for fast startup.
+- Numbers: `dashu` only (`IBig`, `RBig`, `DBig`). Keep values exact (int/rational) when possible and use `DBig` for irrational results. Compute with guard digits, then round for display.
+- Storage: `rusqlite` with the `bundled` feature, WAL mode, one file `history.db` in the platform data dir.
 - Tests: built-in `#[test]`. Add `proptest` only for engine bit-op/round-trip properties.
+
+## Platforms & CI
+
+- **Windows first, Linux supported.** No platform-specific code outside small `#[cfg]` blocks at the edges (paths, tray, hotkey). Release builds on Windows hide the console (`windows_subsystem = "windows"`).
+- `.github/workflows/ci.yml`: fmt + clippy + test on `windows-latest` and `ubuntu-latest` for every push/PR. Keep it green.
+- `.github/workflows/release.yml`: pushing tag `vX.Y.Z` builds release binaries and attaches `calc-windows-x64.zip` and `calc-linux-x64.tar.gz` to a GitHub Release. Bump `version` in `Cargo.toml` before tagging.
 
 ## Semantics to keep consistent
 
 - Math is unbounded by default. Word size (8/16/32/64) and signedness affect **views** and bit ops, not normal arithmetic, unless wrap mode (R-27) is on.
-- `**` is power. `^` is XOR (pending SPEC Q-1: confirm before implementing the parser).
-- Bitwise precedence follows Rust/Python, not C (SPEC Q-2).
+- `**` is power. `^` is XOR (D-1).
+- Precedence: unary → `**` → `* / %` → `+ -` → `<< >>` → `&` → `^` → `|` (D-2).
 - Every history step stores the eval settings it used, so replaying it gives the same result.
 
 ## Commands
@@ -76,4 +81,5 @@ Before you call any change done, `cargo fmt`, `cargo clippy` (no warnings) and `
 - New engine behaviour comes with tests in the same change. Cover edge cases: overflow, negatives in unsigned views, non-integers in bit ops, and empty or partial input.
 - UI changes: run the app and look at it. Check keyboard-only use and a narrow window.
 - When a requirement is ambiguous, update `docs/SPEC.md` (or ask). Don't invent behaviour silently.
-- Toolchain: stable Rust, MSVC target (`x86_64-pc-windows-msvc`), Windows-first.
+- Toolchain: stable Rust. MSVC on Windows (`x86_64-pc-windows-msvc`), GNU on Linux.
+- **Commit regularly**, one logical change per commit with a clear message, so history stays clean and readable. Don't leave large uncommitted piles of work.
