@@ -56,7 +56,7 @@ Numbers are always monospace, so digits line up and don't jump as they change.
 
 ## Spacing
 
-A 4 px grid. `XS` 4, `S` 8, `M` 12, `L` 16.
+A 4 px grid. `XS` 4, `S` 8, `M` 12.
 
 - Inside a group (label to value, row to row): `XS`–`S`.
 - Card padding: `M`. Between cards: `M`.

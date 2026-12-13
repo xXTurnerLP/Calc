@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::mpsc;
 
 /// History rows have a fixed height so the list can be virtualised (R-44).
-const ROW_HEIGHT: f32 = 52.0;
+const ROW_HEIGHT: f32 = 54.0;
 
 enum RowAction {
     Continue(Step),
@@ -548,17 +548,16 @@ fn row(ui: &mut egui::Ui, step: &Step, state: RowState) -> Option<RowAction> {
         painter.rect_filled(bar, 1.5, ACCENT);
     }
 
-    let inner = rect.shrink2(egui::vec2(M, 6.0));
-    // The step id, so `#id` references are discoverable (R-11).
-    let id = ui
-        .painter()
-        .layout_no_wrap(format!("#{}", step.id), mono(CAPTION), TEXT_3);
-    let id_width = id.size().x;
-    ui.painter()
-        .galley(inner.right_top() - egui::vec2(id_width, -2.0), id, TEXT_3);
+    let inner = rect.shrink2(egui::vec2(M, S));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     child.horizontal(|ui| {
-        ui.set_max_width(inner.width() - id_width - 6.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        // The step id, so `#id` references are discoverable (R-11). It leads the expression
+        // it names, rather than floating in a corner.
+        let id = RichText::new(format!("#{}", step.id))
+            .font(mono(CAPTION))
+            .color(TEXT_3);
+        ui.add(egui::Label::new(id).selectable(false));
         if step.pinned {
             ui.label(RichText::new("★").color(ACCENT).size(12.0));
         }
@@ -574,7 +573,7 @@ fn row(ui: &mut egui::Ui, step: &Step, state: RowState) -> Option<RowAction> {
     // The note shares the result's line, so every row keeps the same height (R-44).
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let result = RichText::new(shorten(&step.result))
-            .font(mono(VALUE + 1.0))
+            .font(mono(VALUE))
             .color(TEXT);
         ui.add(egui::Label::new(result).truncate().selectable(false));
         if !step.note.is_empty() {

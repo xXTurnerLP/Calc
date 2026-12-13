@@ -12,7 +12,7 @@ use std::ops::Range;
 
 /// Width the keypad needs as a side panel: one column of clusters with ~44 px keys.
 pub const SIDE_WIDTH: f32 = 200.0;
-const KEY_H: f32 = 34.0;
+const KEY_H: f32 = 32.0;
 const KEY_MIN_W: f32 = 40.0;
 const KEY_MAX_W: f32 = 64.0;
 const GAP: f32 = 4.0;

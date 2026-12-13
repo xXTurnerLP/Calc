@@ -37,7 +37,6 @@ pub const RESULT: f32 = 30.0;
 pub const XS: f32 = 4.0;
 pub const S: f32 = 8.0;
 pub const M: f32 = 12.0;
-pub const L: f32 = 16.0;
 
 const RADIUS: u8 = 6;
 const CARD_RADIUS: u8 = 8;
@@ -159,7 +158,7 @@ pub fn side_frame() -> Frame {
 pub fn central_frame() -> Frame {
     Frame::NONE
         .fill(BG_MAIN)
-        .inner_margin(Margin::symmetric(L as i8, M as i8))
+        .inner_margin(Margin::same(M as i8))
 }
 
 /// A toggle in a header row. Selected chips take the accent (via `selection`).

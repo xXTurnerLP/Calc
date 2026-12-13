@@ -12,7 +12,7 @@ use eframe::egui::{
 
 pub const WORD_SIZES: [u32; 4] = [8, 16, 32, 64];
 const BIT_W: f32 = 15.0;
-const BIT_H: f32 = 22.0;
+const BIT_H: f32 = 24.0;
 const NIBBLE_GAP: f32 = 5.0;
 const BYTE_GAP: f32 = 9.0;
 
@@ -162,6 +162,9 @@ impl App {
         ui.add_space(4.0);
 
         let ctx = ui.ctx().clone();
+        // The four readings of one number are one block: tight rows, like a table.
+        let spacing = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 2.0;
         for base in [Base::Hex, Base::Dec, Base::Oct, Base::Bin] {
             if self.row_edit.as_ref().is_some_and(|e| e.base == base) {
                 self.edit_row(ui, base);
@@ -177,6 +180,7 @@ impl App {
             }
             response.context_menu(|ui| self.row_menu(ui, base));
         }
+        ui.spacing_mut().item_spacing.y = spacing;
         self.hints(ui);
         ui.add_space(S);
         if let Some(raw) = self.bit_grid(ui, &w) {
@@ -431,7 +435,7 @@ impl App {
         for line in 0..w.bits / per_line {
             let high = w.bits - 1 - line * per_line;
             let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(per_line_width(per_line), BIT_H + 12.0),
+                egui::vec2(per_line_width(per_line), BIT_H + 16.0),
                 Sense::click_and_drag(),
             );
             let mut x = rect.left();
@@ -472,10 +476,10 @@ impl App {
                 );
                 if i.is_multiple_of(4) {
                     painter.text(
-                        egui::pos2(bit_rect.right(), bit_rect.bottom() + 1.0),
+                        egui::pos2(bit_rect.right(), bit_rect.bottom() + 2.0),
                         egui::Align2::RIGHT_TOP,
                         i.to_string(),
-                        mono(9.0),
+                        mono(CAPTION - 1.0),
                         TEXT_3,
                     );
                 }
@@ -559,9 +563,11 @@ fn copy_row(
     label: RichText,
     contents: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
+    // As tall as a line of values, so the label centres on the first line's text.
+    let line = ui.fonts_mut(|f| f.row_height(&mono(VALUE)));
     let response = ui
         .horizontal_top(|ui| {
-            ui.add_sized([LABEL_W, 20.0], egui::Label::new(label).selectable(false));
+            ui.add_sized([LABEL_W, line], egui::Label::new(label).selectable(false));
             ui.vertical(|ui| ui.horizontal_wrapped(contents));
         })
         .response
