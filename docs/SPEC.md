@@ -81,7 +81,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | R-62 | P0 | **Responsive layout:** wide = input/result + programmer panel + keypad + history side by side; narrow = panels collapse into a stack or drawer. Rules: history is a left side panel when the window is ≥ 720 px wide (shown per the saved Ctrl+H choice); narrower, it hides, and Ctrl+H opens it as a bottom panel for that session only. The keypad is a fixed right side panel when the centre keeps ≥ 360 px next to it, otherwise it goes below the programmer panel. Everything stays usable at the 360×240 minimum (vertical scroll). |
 | R-63 | P0 | **Keypad.** Mouse-usable buttons cover digits, operators, scientific functions, and bit operations, each with a shortcut tooltip. Buttons edit the input line at its cursor (never a mode); function keys insert `name(` and wrap a selection; = commits like Enter. Shown/hidden with Alt+K. |
 | R-64 | P1 | **Command palette** (Ctrl+K) with fuzzy search over every function, setting, and action. |
-| R-65 | P1 | **Always-on-top toggle** and **compact mode** (input + result only). Always on top: Ctrl+T or the ⊤ header button, saved across restarts. |
+| R-65 | P1 | **Always-on-top toggle** and **compact mode** (input + result only). Always on top: Ctrl+T or the ⊤ header button, saved across restarts. Compact mode: Alt+C or the ⊟ header button, saved across restarts; it shows the header row, input and result only and shrinks the window to 440×170 (resizable, min 300×110, size not saved). Leaving it restores the normal window size, which compact mode never overwrites. All shortcuts still work in compact mode; Ctrl+H and Alt+K (and their header buttons) leave compact mode instead of toggling a panel that isn't shown. |
 | R-66 | P1 | **Global hotkey** to show or hide the window from anywhere. App stays in the tray. Esc on empty input hides the window. Linux: works on X11; under Wayland, global hotkeys need the desktop's own shortcut settings, so we document that. |
 | R-67 | P1 | **Undo/redo** for input edits (Ctrl+Z / Ctrl+Y). |
 | R-68 | P2 | Settings UI for themes, fonts, and grouping style. |
@@ -103,6 +103,7 @@ Priority: **P0** = MVP, **P1** = right after MVP, **P2** = backlog.
 | Ctrl+K | Command palette |
 | Ctrl+F | Search history |
 | Ctrl+T | Always on top |
+| Alt+C | Compact mode |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 
 ## 7. Non-functional

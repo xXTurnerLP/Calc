@@ -437,7 +437,9 @@ impl App {
     /// Ctrl+H toggles what's on screen: the remembered side panel when it fits, otherwise a
     /// bottom panel for this session only, so a narrow window never changes the saved choice.
     fn toggle_history(&mut self) {
-        if self.history_fits {
+        if self.window.compact {
+            self.set_compact(false);
+        } else if self.history_fits {
             self.show_history = !self.show_history;
             self.save_state("show_history", if self.show_history { "1" } else { "0" });
         } else {
@@ -454,6 +456,9 @@ impl App {
     }
 
     fn toggle_keypad(&mut self) {
+        if self.window.compact {
+            return self.set_compact(false);
+        }
         self.show_keypad = !self.show_keypad;
         self.save_state("show_keypad", if self.show_keypad { "1" } else { "0" });
     }
@@ -463,7 +468,7 @@ impl App {
             return;
         };
         let size = rect.size();
-        if self.saved_window_size != Some(size) {
+        if self.saved_window_size != Some(size) && self.may_save_window_size(size) {
             self.saved_window_size = Some(size);
             self.save_state(WINDOW_SIZE_KEY, &format!("{},{}", size.x, size.y));
         }
@@ -579,6 +584,12 @@ impl eframe::App for App {
             egui::Panel::top("warning").show(ui, |ui| {
                 ui.label(egui::RichText::new(warning).color(widgets::WARN));
             });
+        }
+        if self.window.compact {
+            self.compact_ui(ui);
+            self.draw_toast(&ctx);
+            self.apply_window(&ctx);
+            return;
         }
         // R-62: wide windows put history | centre | keypad side by side. As the window narrows,
         // the keypad moves below the programmer panel first, then history leaves the side and
