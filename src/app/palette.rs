@@ -21,6 +21,7 @@ pub enum Command {
     ToggleWrap,
     CopyResult,
     CopyBase(Base),
+    EditBase(Base),
     ClearInput,
     Undo,
     Redo,
@@ -69,6 +70,10 @@ const ACTIONS: &[(Command, &str, &str, &str)] = &[
     (Command::CopyBase(Base::Dec), "Copy as dec", "The value in the word view", "Ctrl+Shift+D"),
     (Command::CopyBase(Base::Oct), "Copy as oct", "The value as an octal literal", "Ctrl+Shift+O"),
     (Command::CopyBase(Base::Bin), "Copy as bin", "The value as a binary literal", "Ctrl+Shift+B"),
+    (Command::EditBase(Base::Hex), "Edit hex row", "Type a hex value; the input follows", ""),
+    (Command::EditBase(Base::Dec), "Edit dec row", "Type a decimal value; the input follows", ""),
+    (Command::EditBase(Base::Oct), "Edit oct row", "Type an octal value; the input follows", ""),
+    (Command::EditBase(Base::Bin), "Edit bin row", "Type a binary value; the input follows", ""),
     (Command::ClearInput, "Clear input", "Empty the expression line", "Esc"),
     (Command::Undo, "Undo", "Undo the last input edit", "Ctrl+Z"),
     (Command::Redo, "Redo", "Redo an undone input edit", "Ctrl+Y"),
@@ -284,6 +289,7 @@ impl App {
                 _ => self.toast(ctx, "No result to copy"),
             },
             Command::CopyBase(base) => self.copy_base(ctx, base),
+            Command::EditBase(base) => self.start_row_edit(ctx, base),
             Command::ClearInput => {
                 self.recall = None;
                 self.set_input(String::new());

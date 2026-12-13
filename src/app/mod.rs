@@ -73,6 +73,8 @@ pub struct App {
     float_bits: bool,
     /// While dragging across the bit grid: the state being painted onto each bit.
     bit_drag: Option<bool>,
+    /// A base row being typed in (R-25).
+    row_edit: Option<programmer::RowEdit>,
     prune: Option<history_panel::PruneDialog>,
     palette: Option<palette::Palette>,
     /// History panel state: the note editor (R-47).
@@ -168,6 +170,7 @@ impl App {
             show_keypad: true,
             float_bits: false,
             bit_drag: None,
+            row_edit: None,
             prune: None,
             palette: None,
             panel: history_panel::Panel::default(),
@@ -562,8 +565,12 @@ impl App {
     /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use programmer::Base;
-        let dialog_open =
-            self.prune.is_some() || self.palette.is_some() || self.panel.note.is_some();
+        // A base row's field takes Enter and Esc itself (R-25). Compact mode doesn't show it.
+        let editing_row = self.row_edit.is_some() && !self.window.compact;
+        let dialog_open = self.prune.is_some()
+            || self.palette.is_some()
+            || self.panel.note.is_some()
+            || editing_row;
         let searching = history_panel::search_focused(ctx) || self.panel.had_focus;
         let browsing = !searching && (self.input.is_empty() || self.recall.is_some());
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
