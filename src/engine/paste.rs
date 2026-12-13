@@ -11,7 +11,8 @@ const SEPARATORS: [char; 6] = [',', ' ', '\u{a0}', '\u{202f}', '\u{2009}', '\'']
 
 /// If the pasted `text` is a single, optionally signed number written in a way the lexer
 /// doesn't read (`1,234,567.89`, `0xFFu32`, `FFh`, `#FF8800`), rewrite it and say what changed.
-/// Anything else is only trimmed, so `max(1,2)` keeps its commas.
+/// In an expression only thousands commas outside parentheses go (`1,234 + 1`), so
+/// `max(1,234)` keeps its commas; anything else is only trimmed.
 pub fn normalize_paste(text: &str) -> (String, Option<String>) {
     let text = text.trim();
     let sign_len = text
@@ -22,8 +23,65 @@ pub fn normalize_paste(text: &str) -> (String, Option<String>) {
     let (sign, body) = text.split_at(sign_len);
     match number(body.trim_start()) {
         Some((n, note)) => (format!("{sign}{n}"), Some(note)),
-        None => (text.to_string(), None),
+        None => match without_thousands_commas(text) {
+            Some(t) => (t, Some("thousands commas removed".into())),
+            None => (text.to_string(), None),
+        },
     }
+}
+
+/// `text` without the commas that can only be thousands separators, or None if it has none.
+/// Outside parentheses a comma means nothing else, so one is a separator when it follows a
+/// group of 1 to 3 integer digits (exactly 3 after an earlier separator) and comes before
+/// exactly 3 digits. Inside parentheses it separates arguments: `max(1,234)`.
+fn without_thousands_commas(text: &str) -> Option<String> {
+    // A lone number that `number` turned down (`1,234 567`, `$1,234.56`) is left as it is:
+    // this is only for expressions, which have an operator, a bracket or a name.
+    let expression = text
+        .trim_start_matches(['-', '+'])
+        .chars()
+        .any(|c| "+-*/%&|^<>()=".contains(c) || c.is_ascii_alphabetic());
+    if !expression {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0i32;
+    // Digits in the current run, whether the run follows a '.', and whether it follows a
+    // separator already removed.
+    let (mut run, mut in_fraction, mut grouped, mut changed) = (0, false, false, false);
+    for (i, &c) in chars.iter().enumerate() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 && !in_fraction {
+            let three_after = chars.len() >= i + 4
+                && chars[i + 1..i + 4].iter().all(char::is_ascii_digit)
+                && !chars.get(i + 4).is_some_and(char::is_ascii_digit);
+            let lead_ok = if grouped {
+                run == 3
+            } else {
+                (1..=3).contains(&run)
+            };
+            if three_after && lead_ok {
+                grouped = true;
+                changed = true;
+                run = 0;
+                continue;
+            }
+        }
+        if c.is_ascii_digit() {
+            run += 1;
+        } else {
+            in_fraction = c == '.';
+            grouped = false;
+            run = 0;
+        }
+        out.push(c);
+    }
+    changed.then_some(out)
 }
 
 /// The rewritten number and a note, or None if `s` isn't one or needs no change.
@@ -176,10 +234,25 @@ mod tests {
     }
 
     #[test]
+    fn thousands_commas_in_expressions() {
+        let removed = |s: &str, out: &str| {
+            let note = Some("thousands commas removed".to_string());
+            assert_eq!(norm(s), (out.to_string(), note), "{s}");
+        };
+        removed("1,234,567 + 1", "1234567 + 1");
+        removed("1,000 * 3", "1000 * 3");
+        removed("2,500.75 - 0.75", "2500.75 - 0.75");
+        removed("max(1,2) + 1,000", "max(1,2) + 1000");
+    }
+
+    #[test]
     fn expressions_are_only_trimmed() {
         assert_eq!(norm("max(1,2)"), ("max(1,2)".into(), None));
         assert_eq!(norm("  1 + 2\n"), ("1 + 2".into(), None));
-        assert_eq!(norm("1,000 + 1"), ("1,000 + 1".into(), None));
+        assert_eq!(norm("max(1,234)"), ("max(1,234)".into(), None));
+        assert_eq!(norm("x,y"), ("x,y".into(), None));
+        assert_eq!(norm("1234,567 + 1"), ("1234,567 + 1".into(), None));
+        assert_eq!(norm("1,2345 + 1"), ("1,2345 + 1".into(), None));
         assert_eq!(norm("x"), ("x".into(), None));
         assert_eq!(norm(""), ("".into(), None));
         assert_eq!(norm("-"), ("-".into(), None));
