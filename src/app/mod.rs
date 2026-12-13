@@ -56,8 +56,8 @@ pub struct App {
     /// The variables panel is expanded (saved as `vars_open`).
     vars_open: bool,
     history: HistoryView,
-    /// Row being shown while walking history with Up/Down (R-48).
-    recall: Option<usize>,
+    /// Step being shown while walking history with Up/Down (R-48).
+    recall: Option<i64>,
     /// The user's choice for the history side panel, used whenever the window is wide enough.
     show_history: bool,
     /// History opened by hand in a window too narrow for the side panel (shown as a bottom
@@ -72,6 +72,8 @@ pub struct App {
     bit_drag: Option<bool>,
     prune: Option<history_panel::PruneDialog>,
     palette: Option<palette::Palette>,
+    /// History panel state: the note editor (R-47).
+    panel: history_panel::Panel,
     /// A short confirmation like "Copied hex", shown until the given time.
     toast: Option<(String, f64)>,
     saved_window_size: Option<egui::Vec2>,
@@ -103,21 +105,33 @@ impl Current {
 /// more than the rows on screen (R-44).
 #[derive(Default)]
 struct HistoryView {
+    /// Rows in the list: all steps, or the search matches.
     count: usize,
+    total: usize,
+    /// The history search text (R-46), and the ids of the matching steps once it has run.
+    filter: String,
+    matches: Option<Vec<i64>>,
     pages: HashMap<usize, Vec<Step>>,
 }
 
 impl HistoryView {
     fn reload(&mut self, db: &History) -> history::Result<()> {
         self.pages.clear();
-        self.count = db.count()?;
+        self.total = db.count()?;
+        self.count = self.matches.as_ref().map_or(self.total, Vec::len);
         Ok(())
     }
 
     fn row(&mut self, db: &History, i: usize) -> history::Result<Option<&Step>> {
         let page = i / PAGE_SIZE;
         if let std::collections::hash_map::Entry::Vacant(e) = self.pages.entry(page) {
-            e.insert(db.page(page * PAGE_SIZE, PAGE_SIZE)?);
+            let start = page * PAGE_SIZE;
+            e.insert(match &self.matches {
+                Some(ids) => {
+                    db.steps(&ids[start.min(ids.len())..(start + PAGE_SIZE).min(ids.len())])?
+                }
+                None => db.page(start, PAGE_SIZE)?,
+            });
         }
         Ok(self.pages[&page].get(i % PAGE_SIZE))
     }
@@ -152,6 +166,7 @@ impl App {
             bit_drag: None,
             prune: None,
             palette: None,
+            panel: history_panel::Panel::default(),
             toast: None,
             saved_window_size: None,
             move_cursor_to_end: true,
@@ -245,6 +260,10 @@ impl App {
     fn reload_history(&mut self) {
         let r = self.history.reload(&self.db);
         self.check(r);
+        // New, deleted or edited steps can change what matches (R-46).
+        if !self.history.filter.is_empty() {
+            self.search_history();
+        }
     }
 
     fn save_state(&mut self, key: &str, value: &str) {
@@ -383,6 +402,9 @@ impl App {
             result: &result,
             value: &stored,
             angle: self.settings.angle,
+            word_bits: self.settings.word_bits,
+            signed: self.settings.signed,
+            wrap: self.settings.wrap,
         });
         let Some(id) = self.check(id) else {
             // Not saved: keep the input and preview so nothing is lost.
@@ -442,35 +464,41 @@ impl App {
             }
             _ => self.set_input(step.full_expr.clone()),
         }
+        // The settings it was evaluated with, saved like the toggles that set them (R-40).
         self.settings.angle = step.angle;
+        self.settings.word_bits = step.word_bits;
+        self.settings.signed = step.signed;
+        self.settings.wrap = step.wrap;
+        self.save_state("angle", history::angle_str(step.angle));
+        self.save_state("word_bits", &step.word_bits.to_string());
+        self.save_state("signed", if step.signed { "1" } else { "0" });
+        self.save_state("wrap", if step.wrap { "1" } else { "0" });
         self.evaluate();
         self.move_cursor_to_end = true;
     }
 
     /// Up/Down on empty input walk through earlier expressions, like a shell (R-48).
     fn recall(&mut self, older: bool) {
-        let count = self.history.count;
-        if count == 0 {
+        if self.recall.is_none() && !older {
             return;
         }
-        let next = match (self.recall, older) {
-            (None, true) => Some(count - 1),
-            (None, false) => return,
-            (Some(i), true) => Some(i.saturating_sub(1)),
-            (Some(i), false) if i + 1 < count => Some(i + 1),
-            (Some(_), false) => None,
+        // By step id, not list row: unaffected by the history search filter.
+        let step = self.db.adjacent(self.recall, older);
+        let Some(step) = self.check(step) else {
+            return;
         };
-        let text = match next {
-            Some(i) => {
-                let row = self
-                    .history
-                    .row(&self.db, i)
-                    .map(|s| s.map(|s| s.expr.clone()));
-                self.check(row).flatten().unwrap_or_default()
+        let text = match step {
+            Some(step) => {
+                self.recall = Some(step.id);
+                step.expr
             }
-            None => String::new(),
+            // Already at the oldest: stay there.
+            None if older => return,
+            None => {
+                self.recall = None;
+                String::new()
+            }
         };
-        self.recall = next;
         self.set_input(text);
         self.move_cursor_to_end = true;
     }
@@ -523,16 +551,19 @@ impl App {
     /// Global shortcuts. Keys the text field would otherwise act on are consumed here.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use programmer::Base;
-        let dialog_open = self.prune.is_some() || self.palette.is_some();
-        let browsing = self.input.is_empty() || self.recall.is_some();
+        let dialog_open =
+            self.prune.is_some() || self.palette.is_some() || self.panel.note.is_some();
+        let searching = history_panel::search_focused(ctx);
+        let browsing = !searching && (self.input.is_empty() || self.recall.is_some());
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut copy_base = None;
         let mut word_bits = None;
         let (mut undo, mut redo, mut ctrl_k) = (false, false, false);
-        let (enter, escape, alt_a, alt_s, alt_k, ctrl_h, up, down) = ctx.input_mut(|i| {
+        let (enter, escape, alt_a, alt_s, alt_k, ctrl_h, ctrl_f, up, down) = ctx.input_mut(|i| {
             // Consumed before the text field sees them, so egui's own undo never runs: it
             // misses programmatic changes. Ctrl+Z also matches Ctrl+Shift+Z, so redo goes first.
-            if !dialog_open {
+            // Not while searching: there Ctrl+Z belongs to the search box.
+            if !dialog_open && !searching {
                 redo =
                     i.consume_key(ctrl_shift, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y);
                 undo = i.consume_key(Modifiers::COMMAND, Key::Z);
@@ -590,6 +621,7 @@ impl App {
                 alt_s,
                 alt_k,
                 i.consume_key(Modifiers::COMMAND, Key::H),
+                !dialog_open && i.consume_key(Modifiers::COMMAND, Key::F),
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 !dialog_open && browsing && i.consume_key(Modifiers::NONE, Key::ArrowDown),
             )
@@ -600,10 +632,11 @@ impl App {
         if undo || redo {
             self.undo(ctx, redo);
         }
-        if enter {
+        if searching && (enter || escape) {
+            self.end_search(ctx, escape);
+        } else if enter {
             self.commit();
-        }
-        if escape {
+        } else if escape {
             self.recall = None;
             self.set_input(String::new());
         }
@@ -621,6 +654,12 @@ impl App {
         }
         if ctrl_h {
             self.toggle_history();
+        }
+        if ctrl_f {
+            if !self.history_shown() {
+                self.toggle_history();
+            }
+            history_panel::focus_search(ctx);
         }
         if alt_k {
             self.toggle_keypad();
@@ -707,6 +746,7 @@ impl eframe::App for App {
         });
         self.prune_dialog(&ctx);
         self.palette_dialog(&ctx);
+        self.note_dialog(&ctx);
         self.draw_toast(&ctx);
     }
 }

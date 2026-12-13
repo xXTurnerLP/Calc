@@ -2,8 +2,9 @@
 
 use super::App;
 use super::widgets::{ACCENT, DIM, WARN, mono, shorten};
-use crate::history::Step;
+use crate::history::{self, History, Step};
 use eframe::egui::{self, RichText, Sense, Stroke};
+use std::sync::mpsc;
 
 /// History rows have a fixed height so the list can be virtualised (R-44).
 const ROW_HEIGHT: f32 = 46.0;
@@ -14,6 +15,16 @@ enum RowAction {
     Pin(i64, bool),
     Delete(i64),
     Copy(String, &'static str),
+    Note(Step),
+}
+
+#[derive(Default)]
+pub struct Panel {
+    /// The note being edited: step id and text (R-47).
+    pub note: Option<(i64, String)>,
+    /// A search running on its own thread and connection: at a million steps it takes a
+    /// noticeable fraction of a second (R-46). Replacing it drops a stale result.
+    search: Option<mpsc::Receiver<history::Result<Vec<i64>>>>,
 }
 
 pub struct PruneDialog {
@@ -29,6 +40,19 @@ enum Prune {
     KeepLast(usize),
 }
 
+fn search_id() -> egui::Id {
+    egui::Id::unique("history-search")
+}
+
+pub(super) fn search_focused(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.has_focus(search_id()))
+}
+
+/// Ctrl+F (R-46). The caller makes sure the panel is shown this frame.
+pub(super) fn focus_search(ctx: &egui::Context) {
+    ctx.memory_mut(|m| m.request_focus(search_id()));
+}
+
 impl App {
     pub(super) fn open_prune(&mut self) {
         self.prune = Some(PruneDialog {
@@ -38,23 +62,128 @@ impl App {
         });
     }
 
+    /// Enter keeps the filter, Esc clears it; both send typing back to the expression.
+    pub(super) fn end_search(&mut self, ctx: &egui::Context, clear: bool) {
+        ctx.memory_mut(|m| m.surrender_focus(search_id()));
+        if clear && !self.history.filter.is_empty() {
+            self.history.filter.clear();
+            self.search_history();
+        }
+    }
+
+    /// Start filtering the list by the search text. The list keeps showing the previous
+    /// matches until the new ones arrive.
+    pub(super) fn search_history(&mut self) {
+        let text = self.history.filter.clone();
+        if text.is_empty() {
+            self.panel.search = None;
+            self.history.matches = None;
+            let r = self.history.reload(&self.db);
+            self.check(r);
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        match self.db.path() {
+            Some(path) => {
+                std::thread::spawn(move || {
+                    let _ = tx.send(History::open(&path).and_then(|db| db.search(&text)));
+                });
+            }
+            // In-memory fallback: no second connection, but also no million steps.
+            None => {
+                let _ = tx.send(self.db.search(&text));
+            }
+        }
+        self.panel.search = Some(rx);
+    }
+
+    fn poll_search(&mut self) {
+        let Some(rx) = &self.panel.search else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.panel.search = None;
+                return;
+            }
+        };
+        self.panel.search = None;
+        if let Some(ids) = self.check(result) {
+            self.history.matches = Some(ids);
+            let r = self.history.reload(&self.db);
+            self.check(r);
+        }
+    }
+
+    /// Every step, not just the search matches (R-49). There's no file dialog: the file goes
+    /// to Documents with a timestamped name, and the toast says where.
+    fn export(&mut self, ctx: &egui::Context, format: history::Export) {
+        let Some(dir) = history::export_dir() else {
+            self.toast(ctx, "Export failed: no home folder");
+            return;
+        };
+        let msg = match self.db.export(&dir, format) {
+            Ok((path, n)) => format!("Exported {n} steps to {}", path.display()),
+            Err(e) => format!("Export failed: {e}"),
+        };
+        // Longer than the usual toast: there's a path to read.
+        self.toast = Some((msg, ctx.input(|i| i.time) + 6.0));
+    }
+
     pub(super) fn history_panel(&mut self, ui: &mut egui::Ui) {
+        self.poll_search();
+        let mut export = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new("History").strong());
-            ui.label(RichText::new(format!("{} steps", self.history.count)).color(DIM));
+            let count = match &self.history.matches {
+                _ if self.history.filter.is_empty() => format!("{} steps", self.history.total),
+                Some(ids) => format!("{} matches", ids.len()),
+                None => "searching…".to_string(),
+            };
+            ui.label(RichText::new(count).color(DIM));
+            if self.panel.search.is_some() {
+                // Also keeps frames coming until the result arrives.
+                ui.add(egui::Spinner::new().size(12.0).color(DIM));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Prune…").clicked() {
                     self.open_prune();
                 }
+                ui.menu_button("Export…", |ui| {
+                    if ui.button("CSV").clicked() {
+                        export = Some(history::Export::Csv);
+                    }
+                    if ui.button("JSON").clicked() {
+                        export = Some(history::Export::Json);
+                    }
+                });
             });
         });
+        if let Some(format) = export {
+            self.export(ui.ctx(), format);
+        }
+        let search = egui::TextEdit::singleline(&mut self.history.filter)
+            .id(search_id())
+            .hint_text("Search  (Ctrl+F)")
+            .desired_width(f32::INFINITY);
+        if ui.add(search).changed() {
+            self.search_history();
+        }
         ui.separator();
 
         let mut action = None;
         let current_id = self.current.as_ref().and_then(|c| c.id);
         let count = self.history.count;
+        let filtered = !self.history.filter.is_empty();
         if count == 0 {
-            ui.label(RichText::new("Steps you commit with Enter appear here, forever.").color(DIM));
+            let empty = if filtered {
+                "No matches. Esc clears the search."
+            } else {
+                "Steps you commit with Enter appear here, forever."
+            };
+            ui.label(RichText::new(empty).color(DIM));
         }
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
@@ -70,7 +199,8 @@ impl App {
                     let Some(Some(step)) = self.check(step) else {
                         break;
                     };
-                    let forked = step.parent.is_some() && step.parent != prev_id;
+                    // Filtered rows aren't neighbours in the tree, so every row would look forked.
+                    let forked = !filtered && step.parent.is_some() && step.parent != prev_id;
                     if let Some(a) = row(ui, &step, Some(step.id) == current_id, forked) {
                         action = Some(a);
                     }
@@ -93,6 +223,7 @@ impl App {
                 self.after_delete();
             }
             Some(RowAction::Copy(text, what)) => self.copy(&ctx, &text, what),
+            Some(RowAction::Note(step)) => self.panel.note = Some((step.id, step.note)),
             None => {}
         }
     }
@@ -109,6 +240,42 @@ impl App {
         self.reload_history();
     }
 
+    /// A one-line note editor: Enter saves, Esc cancels, saving blank text removes the note.
+    pub(super) fn note_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, text)) = &mut self.panel.note else {
+            return;
+        };
+        let id = *id;
+        let mut save = false;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("note")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(format!("Note for step #{id}")).strong());
+            let edit = egui::TextEdit::singleline(text)
+                .hint_text("Empty removes the note")
+                .desired_width(f32::INFINITY);
+            let response = ui.add(edit);
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save = true;
+            } else if !response.lost_focus() {
+                response.request_focus();
+            }
+            ui.horizontal(|ui| {
+                save |= ui.button("Save").clicked();
+                close |= ui.button("Cancel").clicked();
+            });
+        });
+        if save {
+            let r = self.db.set_note(id, text);
+            self.check(r);
+            self.reload_history();
+            close = true;
+        }
+        if close || modal.should_close() {
+            self.panel.note = None;
+        }
+    }
+
     pub(super) fn prune_dialog(&mut self, ctx: &egui::Context) {
         let Some(dialog) = &mut self.prune else {
             return;
@@ -122,7 +289,7 @@ impl App {
             ui.label(
                 RichText::new(format!(
                     "{} steps, {:.1} MB on disk. Pinned steps are never pruned.",
-                    self.history.count,
+                    self.history.total,
                     size as f64 / 1_048_576.0
                 ))
                 .color(DIM),
@@ -231,11 +398,19 @@ fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option
         let expr = RichText::new(&step.full_expr).font(mono(13.0)).color(DIM);
         ui.add(egui::Label::new(expr).truncate().selectable(false));
     });
-    child.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+    // The note shares the result's line, so every row keeps the same height (R-44).
+    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let result = RichText::new(shorten(&step.result))
             .font(mono(16.0))
             .color(ui.visuals().text_color());
         ui.add(egui::Label::new(result).truncate().selectable(false));
+        if !step.note.is_empty() {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let note = RichText::new(&step.note).italics().size(12.0).color(DIM);
+                // Truncated labels show the whole note on hover.
+                ui.add(egui::Label::new(note).truncate().selectable(false));
+            });
+        }
     });
 
     let response = response.on_hover_text_at_pointer(
@@ -253,6 +428,15 @@ fn row(ui: &mut egui::Ui, step: &Step, is_current: bool, forked: bool) -> Option
         }
         if ui.button("Edit expression").clicked() {
             action = Some(RowAction::Edit(step.clone()));
+        }
+        ui.separator();
+        let note = if step.note.is_empty() {
+            "Add note…"
+        } else {
+            "Edit note…"
+        };
+        if ui.button(note).clicked() {
+            action = Some(RowAction::Note(step.clone()));
         }
         ui.separator();
         if ui.button("Copy result").clicked() {

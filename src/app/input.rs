@@ -69,10 +69,13 @@ impl App {
             .hint_text("Type an expression…  (* 2 continues from ans)")
             .desired_width(f32::INFINITY)
             .layouter(&mut layouter);
-        let response = ui.add(edit);
-        if self.prune.is_none() && self.palette.is_none() {
-            response.request_focus();
+        // Focus before the field runs, so keys typed in the first frame after a dialog or the
+        // palette closes land in the input instead of being dropped.
+        let elsewhere = self.panel.note.is_some() || super::history_panel::search_focused(ui.ctx());
+        if self.prune.is_none() && self.palette.is_none() && !elsewhere {
+            ui.memory_mut(|m| m.request_focus(id));
         }
+        let response = ui.add(edit);
         if std::mem::take(&mut self.move_cursor_to_end)
             && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
         {
@@ -141,7 +144,7 @@ impl App {
             let selected = egui::TextEdit::load_state(ui.ctx(), id)
                 .and_then(|s| s.cursor.char_range())
                 .is_some_and(|r| !r.is_empty());
-            if copy && !selected {
+            if copy && !selected && !elsewhere {
                 let ctx = ui.ctx().clone();
                 self.copy(&ctx, &full, "result");
             }
