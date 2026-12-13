@@ -42,7 +42,39 @@ pub const L: f32 = 16.0;
 const RADIUS: u8 = 6;
 const CARD_RADIUS: u8 = 8;
 
+/// Inter for UI text, JetBrains Mono for numbers and expressions (both OFL, licences in
+/// assets/fonts). egui's own fonts stay behind them as fallbacks for symbols Inter's Latin
+/// subset lacks (× ÷ √ ← ★).
+fn fonts() -> egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+    use std::sync::Arc;
+    let mut fonts = egui::FontDefinitions::default();
+    for (name, data, family) in [
+        (
+            "inter",
+            &include_bytes!("../../assets/fonts/Inter-Regular.ttf")[..],
+            FontFamily::Proportional,
+        ),
+        (
+            "jetbrains-mono",
+            &include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf")[..],
+            FontFamily::Monospace,
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), Arc::new(FontData::from_static(data)));
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, name.into());
+    }
+    fonts
+}
+
 pub fn apply(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         let v = &mut style.visuals;
