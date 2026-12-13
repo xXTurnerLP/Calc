@@ -1,9 +1,14 @@
-//! The window itself: always on top and compact mode (R-65).
+//! The window itself: always on top and compact mode (R-65), and the global hotkey that
+//! shows or hides it from any app (R-66).
 
 use super::App;
 use super::widgets::mono;
 use crate::history::History;
 use eframe::egui::{self, Key, Modifiers, RichText, Vec2, ViewportCommand, WindowLevel};
+use global_hotkey::hotkey::{self, HotKey};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const DEFAULT_SIZE: [f32; 2] = [900.0, 600.0];
 const MIN_SIZE: [f32; 2] = [360.0, 240.0];
@@ -26,6 +31,46 @@ pub struct WindowState {
     /// The normal size asked for on leaving compact mode. Until the window reports it, the
     /// size isn't saved: a frame may still show the compact size (resizing is async on X11).
     restoring: Option<Vec2>,
+    hotkey: Option<Hotkey>,
+}
+
+/// Holding the manager keeps the hotkey registered.
+struct Hotkey {
+    _manager: GlobalHotKeyManager,
+    pressed: Arc<AtomicBool>,
+}
+
+impl Hotkey {
+    /// Ctrl+Alt+Space. Ctrl+Alt+letter would clash with AltGr, which arrives as Ctrl+Alt on
+    /// Windows; AltGr+Space types nothing on common layouts.
+    fn register(ctx: &egui::Context) -> Option<Self> {
+        // Wayland doesn't let apps grab keys: users bind a desktop shortcut instead.
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return None;
+        }
+        let manager = GlobalHotKeyManager::new().ok()?;
+        let mods = hotkey::Modifiers::CONTROL | hotkey::Modifiers::ALT;
+        // Fails if another app, or another Calc, already has it.
+        manager
+            .register(HotKey::new(Some(mods), hotkey::Code::Space))
+            .ok()?;
+        let pressed = Arc::new(AtomicBool::new(false));
+        let (flag, ctx) = (pressed.clone(), ctx.clone());
+        // Runs on the event loop thread on Windows and on the crate's own thread on X11. The
+        // repaint request wakes eframe even while the window is hidden: it then runs only
+        // `App::logic`. Nothing polls, so a hidden window stays at 0% CPU.
+        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+            if e.state == HotKeyState::Pressed {
+                flag.store(true, Ordering::Relaxed);
+                ctx.request_repaint();
+            }
+        }));
+        Some(Self {
+            _manager: manager,
+            pressed,
+        })
+    }
 }
 
 /// The startup window, as the last session left it (R-61).
@@ -48,6 +93,10 @@ pub fn viewport(db: &History) -> egui::ViewportBuilder {
     }
 }
 
+pub(super) fn hide(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+}
+
 fn saved_size(saved: &Option<String>) -> [f32; 2] {
     saved
         .as_deref()
@@ -62,7 +111,9 @@ fn parse_size(s: &str) -> Option<[f32; 2]> {
 
 impl App {
     /// The window was already created as saved (see [`viewport`]): only the fields are read.
-    pub(super) fn restore_window(&mut self) {
+    /// Runs on the event loop thread, which Windows needs for the hotkey.
+    pub(super) fn restore_window(&mut self, ctx: &egui::Context) {
+        self.window.hotkey = Hotkey::register(ctx);
         let on_top = self.db.state("on_top");
         let on_top = self.check(on_top).flatten().is_some_and(|s| s == "1");
         let compact = self.db.state("compact");
@@ -119,6 +170,34 @@ impl App {
         if alt_c {
             self.set_compact(!self.window.compact);
         }
+    }
+
+    /// Esc on empty input hides the window, but only when the hotkey can bring it back.
+    pub(super) fn esc_hides(&self) -> bool {
+        self.input.is_empty() && self.window.hotkey.is_some()
+    }
+
+    /// The hotkey brings the window to the front, or hides it if it already is in front.
+    pub(super) fn hotkey_logic(&mut self, ctx: &egui::Context) {
+        let Some(hotkey) = &self.window.hotkey else {
+            return;
+        };
+        if !hotkey.pressed.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let (focused, minimized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.focused == Some(true), v.minimized == Some(true))
+        });
+        if focused && !minimized {
+            hide(ctx);
+            return;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        if minimized {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
 
     /// Compact mode: the input line and result, nothing else.

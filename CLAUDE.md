@@ -44,6 +44,7 @@ src/
     programmer.rs     bases, word size/signedness/wrap, bit grid, float rows
     keypad.rs    button grid that edits the input at its cursor
     widgets.rs   palette + small shared drawing helpers
+    window.rs    always on top, compact mode, global show/hide hotkey
 ```
 
 - `engine` must never depend on `ui`, `egui`, or `history`. This is the one hard boundary.

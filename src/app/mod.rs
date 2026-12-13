@@ -147,7 +147,7 @@ impl App {
             window: window::WindowState::default(),
         };
         app.restore();
-        app.restore_window();
+        app.restore_window(&cc.egui_ctx);
         app.evaluate();
         app
     }
@@ -540,7 +540,9 @@ impl App {
         if enter {
             self.commit();
         }
-        if escape {
+        if escape && self.esc_hides() {
+            window::hide(ctx);
+        } else if escape {
             self.recall = None;
             self.set_input(String::new());
         }
@@ -569,6 +571,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Also runs while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.hotkey_logic(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.take_result(Duration::ZERO);
