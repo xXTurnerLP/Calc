@@ -45,6 +45,9 @@ pub struct App {
     commit_when_ready: bool,
     /// The variable the current input assigns (`x = …`), stored on commit (R-11).
     assign: Option<String>,
+    /// The unit label of the preview (`in MiB`): shown after the number and stored in the
+    /// history result text, while the value stays a plain number (R-13).
+    unit: Option<&'static str>,
     /// User variables, saved in the `vars` state key so they survive restarts.
     vars: HashMap<String, Value>,
     history: HistoryView,
@@ -127,6 +130,7 @@ impl App {
             evaluating: false,
             commit_when_ready: false,
             assign: None,
+            unit: None,
             vars: HashMap::new(),
             history: HistoryView::default(),
             recall: None,
@@ -296,6 +300,7 @@ impl App {
             Ok(done) => {
                 self.preview = Some((done.value, done.text));
                 self.assign = done.assign;
+                self.unit = done.unit;
                 self.error = None;
             }
             Err(e) => self.error = Some(e),
@@ -323,11 +328,15 @@ impl App {
             .and_then(|c| engine::expand_ans(&expr, &c.full_expr))
             .unwrap_or_else(|| expr.clone());
         let stored = value.to_storage();
+        let result = match self.unit {
+            Some(unit) => format!("{text} {unit}"),
+            None => text.clone(),
+        };
         let id = self.db.append(&NewStep {
             parent: self.current.as_ref().and_then(|c| c.id),
             expr: &expr,
             full_expr: &full_expr,
-            result: &text,
+            result: &result,
             value: &stored,
             angle: self.settings.angle,
         });

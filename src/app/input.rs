@@ -15,6 +15,8 @@ use std::ops::Range;
 
 const INPUT_SIZE: f32 = 20.0;
 const RESULT_SIZE: f32 = 32.0;
+/// The unit label after the result (`3072 MiB`): secondary, so smaller and dim.
+const LABEL_SIZE: f32 = 18.0;
 
 impl App {
     pub(super) fn input_area(&mut self, ui: &mut egui::Ui) {
@@ -96,7 +98,7 @@ impl App {
                 let digits = fit.saturating_sub(7).clamp(12, self.settings.digits);
                 crate::engine::decimal(value, digits)
             };
-            let response = fit_number(ui, &shown, RESULT_SIZE, color);
+            let response = result_line(ui, &shown, self.unit, color);
             if shown != full {
                 response.on_hover_text(shorten(&full));
             }
@@ -209,6 +211,42 @@ impl App {
             });
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
     }
+}
+
+/// The live result, right-aligned, with the unit label (if any) after it. Like `fit_number`, the
+/// number shrinks to fit the width down to a readable size, then wraps; the label keeps its size.
+fn result_line(
+    ui: &mut egui::Ui,
+    number: &str,
+    unit: Option<&str>,
+    color: egui::Color32,
+) -> egui::Response {
+    const MIN_SIZE: f32 = 14.0;
+    let width_of = |ui: &mut egui::Ui, text: &str, size: f32| {
+        ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), mono(size), color))
+            .size()
+            .x
+    };
+    let label = unit.map(|u| format!(" {u}")).unwrap_or_default();
+    let room = ui.available_width() - width_of(ui, &label, LABEL_SIZE);
+    let natural = width_of(ui, number, RESULT_SIZE);
+    let size = if natural > room {
+        (RESULT_SIZE * room / natural).max(MIN_SIZE)
+    } else {
+        RESULT_SIZE
+    };
+    let mut job = LayoutJob::default();
+    let format = |size: f32, color| TextFormat {
+        font_id: mono(size),
+        color,
+        ..Default::default()
+    };
+    job.append(number, 0.0, format(size, color));
+    job.append(&label, 0.0, format(LABEL_SIZE, DIM));
+    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+        ui.add(egui::Label::new(job).wrap())
+    })
+    .inner
 }
 
 /// Lay out the input with the error span (if any) underlined in red.

@@ -7,11 +7,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-/// A finished evaluation: the value, its decimal text, and the variable it assigns (R-11).
+/// A finished evaluation: the value, its decimal text, the variable it assigns (R-11), and the
+/// unit label from a trailing `in MiB` (R-13).
 pub struct Done {
     pub value: Value,
     pub text: String,
     pub assign: Option<String>,
+    pub unit: Option<&'static str>,
 }
 
 /// The result, or why the input can't be evaluated.
@@ -106,6 +108,7 @@ fn evaluate(req: &Request) -> Outcome {
             value: out.value,
             text,
             assign: out.assign,
+            unit: out.unit,
         })
     }))
     .unwrap_or_else(|_| {
@@ -185,6 +188,9 @@ mod tests {
             (done.text.as_str(), done.assign.as_deref()),
             ("3", Some("x"))
         );
+        w.request(req("3 GiB in MiB", None));
+        let done = w.result(LONG).unwrap().unwrap();
+        assert_eq!((done.text.as_str(), done.unit), ("3072", Some("MiB")));
     }
 
     #[test]
